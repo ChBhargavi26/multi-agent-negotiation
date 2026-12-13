@@ -17,6 +17,8 @@ It always returns a checked dict in this agreed format:
 
 If the API fails or the answer is invalid after all retries, it raises LLMError
 (or returns a safe fallback reply when you call get_agent_reply_safe).
+
+Token usage of every successful Gemini call is recorded by token_tracker.
 """
 import json
 import re
@@ -31,6 +33,14 @@ class LLMError(Exception):
 
 
 _client = None
+
+# Gemini sometimes uses a different word for the same decision. Map them to the agreed ones.
+DECISION_ALIASES = {
+    "counteroffer": "counter", "counter_offer": "counter", "counter-offer": "counter",
+    "counter offer": "counter", "countered": "counter",
+    "accepted": "accept", "accepts": "accept", "agree": "accept", "agreed": "accept",
+    "rejected": "reject", "rejects": "reject", "decline": "reject", "declined": "reject",
+}
 
 
 def _get_client():
@@ -61,7 +71,7 @@ def call_gemini(prompt: str, system_instruction: str | None = None, json_mode: b
         for attempt in range(1, config.MAX_RETRIES + 1):
             try:
                 response = _get_client().models.generate_content(model=model, contents=prompt, config=cfg)
-                tracker.record(response, model)
+                tracker.record(response, model)  # token tracking: count this call's tokens
                 text = (response.text or "").strip()
                 if text:
                     return text
@@ -97,11 +107,16 @@ def parse_json(text: str) -> dict:
 def validate_reply(data: dict) -> dict:
     """Check the agreed fields and clean them up. Raises LLMError if the reply is unusable."""
     decision = str(data.get("decision", "")).strip().lower()
+    decision = DECISION_ALIASES.get(decision, decision)  # accept common variants such as "counteroffer"
     if decision not in config.VALID_DECISIONS:
         raise LLMError(f"decision must be one of {config.VALID_DECISIONS}, got {decision!r}")
     offer = data.get("offer", {})
     if offer is None:
         offer = {}
+    if isinstance(offer, (int, float)) and not isinstance(offer, bool):
+        if offer <= 0:
+            raise LLMError("offer price must be positive")
+        offer = {"price": offer}  # Gemini sometimes sends just the number
     if not isinstance(offer, dict):
         raise LLMError("offer must be an object")
     if decision == "counter" and not offer:
