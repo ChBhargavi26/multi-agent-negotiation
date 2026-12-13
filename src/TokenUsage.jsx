@@ -18,7 +18,7 @@ export default function TokenUsage({ usage }) {
     return (
       <div style={box}>
         <div style={{ fontWeight: 700, marginBottom: 6 }}>Token usage</div>
-        <div style={{ opacity: 0.7 }}>No token usage was reported for this negotiation.</div>
+        <div style={{ opacity: 0.7 }}>Run a negotiation to see how many tokens it uses.</div>
       </div>
     );
   }

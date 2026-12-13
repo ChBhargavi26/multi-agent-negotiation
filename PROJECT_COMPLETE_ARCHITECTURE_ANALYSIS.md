@@ -2480,7 +2480,7 @@ flowchart LR
 
 ```bash
 # 1. Clone or ensure the repository is present
-git clone https://github.com/vp-priyaa/Multi-Agent-Negotiation-Platform.git
+git clone https://github.com/ChBhargavi26/multi-agent-negotiation.git
 cd Multi-Agent-Negotiation-Platform
 
 # 2. Install Node dependencies
