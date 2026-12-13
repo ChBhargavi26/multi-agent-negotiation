@@ -1,7 +1,7 @@
 ﻿"""Member 5: FastAPI application for the Pactora negotiation platform."""
 
 from typing import Any, Dict
-from token_tracker import tracker
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -9,18 +9,21 @@ from pydantic import BaseModel
 from agents import BuyerAgent, SellerAgent
 from evaluator import RuleBasedEvaluator
 from orchestrator import NegotiationOrchestrator
+from practice import router as practice_router
+from token_tracker import tracker
 
 app = FastAPI(title="Pactora Negotiation API")
+app.include_router(practice_router)
 
 # Lets the Vite dev server (React) call this API from the browser.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-],
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )

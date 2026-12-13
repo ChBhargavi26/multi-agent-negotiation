@@ -9,9 +9,12 @@ import {
   Trophy,
   Bot,
   Loader2,
+  User,
 } from "lucide-react";
 import { runNegotiation, buildPayload } from "../api";
 import TokenUsage from "../TokenUsage";
+
+const API_URL = "http://127.0.0.1:8000";
 
 const FALLBACK_AGENTS = [
   { id: "f1", name: "Alex Morgan", personality: "Aggressive", minimum: "75000", maximum: "120000", communication: "Direct and assertive" },
@@ -35,6 +38,22 @@ const WELCOME = {
   type: "ai",
 };
 
+const inr = (v) => `₹${Number(v).toLocaleString("en-IN")}`;
+
+// Reads a price from the message, e.g. "65000", "65,000", "65k", "1.2 lakh".
+// Numbers below 1,000 are ignored, so "round 2" is not treated as an offer.
+function priceFromText(text) {
+  const clean = String(text).replace(/,/g, "");
+  for (const m of clean.matchAll(/(\d+(?:\.\d+)?)\s*(lakhs?|k|l)?(?![a-z])/gi)) {
+    let v = parseFloat(m[1]);
+    const unit = (m[2] || "").toLowerCase();
+    if (unit === "k") v *= 1000;
+    else if (unit === "l" || unit === "lakh" || unit === "lakhs") v *= 100000;
+    if (v >= 1000) return v;
+  }
+  return null;
+}
+
 export default function NegotiationArena() {
   const navigate = useNavigate();
 
@@ -54,6 +73,12 @@ export default function NegotiationArena() {
   const [aiRun, setAiRun] = useState(false);
   const [usage, setUsage] = useState(null);
 
+  // Practice Mode (human vs AI)
+  const [humanRole, setHumanRole] = useState("buyer");
+  const [opponentId, setOpponentId] = useState(String(agents[1].id));
+  const [thinking, setThinking] = useState(false);
+  const [practiceUsed, setPracticeUsed] = useState(false);
+
   const [round, setRound] = useState(1);
   const [offer, setOffer] = useState(50000);
   const [message, setMessage] = useState("");
@@ -67,36 +92,146 @@ export default function NegotiationArena() {
 
   const inProgress = status === "Negotiation in progress";
 
-  const sendMessage = () => {
-    if (!message.trim() || !inProgress) return;
+  const sendMessage = async () => {
+    if (!message.trim() || !inProgress || thinking) return;
+    setError("");
 
-    const humanMessage = {
-      speaker: mode === "ai" ? "Negotiator A" : "You",
-      text: message.trim(),
+    const opponent = agents.find((a) => String(a.id) === opponentId);
+    const oMin = Number(opponent?.minimum);
+    const oMax = Number(opponent?.maximum);
+    // Price typed in the message wins; otherwise use the Offer Management box.
+    const humanOffer = priceFromText(message) ?? Number(offer);
+
+    if (!opponent || ![oMin, oMax].every((n) => Number.isFinite(n) && n > 0) || oMin > oMax) {
+      setError("The AI opponent needs valid minimum and maximum values (see Agent Configuration).");
+      return;
+    }
+    if (!(humanOffer > 0)) {
+      setError("Enter an offer above 0 in Offer Management, or type a price in your message.");
+      return;
+    }
+
+    const text = message.trim();
+    const aiBuyer = humanRole === "seller";
+
+    // History sent to the backend: only real practice turns, before this move.
+    const apiHistory = history
+      .filter((h) => h.turn)
+      .map((h) => ({ speaker: h.turn, message: h.text, offer: h.offer ?? null, action: h.action || "" }));
+
+    const humanItem = {
+      speaker: `You (${humanRole === "buyer" ? "Buyer" : "Seller"})`,
+      text,
       type: "human",
+      turn: "human",
+      offer: humanOffer,
+      action: "OFFER",
     };
 
-    const aiMessage = {
-      speaker: "AI Negotiator",
-      text:
-        Number(offer) >= 55000
-          ? "That is a reasonable proposal. Let's work towards an agreement."
-          : "Thank you for your proposal. Could you consider improving the offer?",
-      type: "ai",
-    };
-
-    setHistory((prev) => [...prev, humanMessage, aiMessage]);
+    setHistory((prev) => [...prev, humanItem]);
     setMessage("");
+    setOffer(humanOffer);
+    setThinking(true);
+    setPracticeUsed(true);
 
-    setRound((prev) => {
-      const next = prev + 1;
-      if (next > maxRounds) setStatus("Maximum rounds reached");
-      return next;
-    });
+    try {
+      const res = await fetch(`${API_URL}/practice/turn`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scenario,
+          ai: {
+            role: aiBuyer ? "buyer" : "seller",
+            // Buyer: target = minimum, budget = maximum. Seller: asking = maximum, floor = minimum.
+            goal_price: aiBuyer ? oMin : oMax,
+            limit_price: aiBuyer ? oMax : oMin,
+            personality: String(opponent.personality || "balanced").trim().toLowerCase(),
+            communication_style: opponent.communication || "Professional",
+          },
+          history: apiHistory,
+          human_offer: humanOffer,
+          human_message: text,
+          round_no: round,
+          max_rounds: maxRounds,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Request failed (${res.status})`);
+      }
+      const r = await res.json();
+
+      const aiItem = {
+        speaker: `${opponent.name} (${aiBuyer ? "Buyer" : "Seller"})`,
+        text: r.message || "(no message)",
+        type: "ai",
+        turn: "ai",
+        offer: r.offer ?? null,
+        action: String(r.decision || "").toUpperCase(),
+        reasoning: r.reasoning || "",
+      };
+
+      const extra = [];
+      if (r.status === "AGREEMENT_REACHED") {
+        extra.push({
+          speaker: "System",
+          text: `Agreement reached at ${inr(r.final_offer)}.`,
+          type: "system",
+        });
+        setOffer(r.final_offer);
+        setStatus("Agreement reached");
+      } else if (r.status === "REJECTED") {
+        extra.push({ speaker: "System", text: "The AI rejected the deal.", type: "system" });
+        setStatus("Negotiation ended");
+      } else {
+        const next = round + 1;
+        setRound(next);
+        if (next > maxRounds) setStatus("Maximum rounds reached");
+      }
+
+      setHistory((prev) => {
+        const all = [...prev, aiItem, ...extra];
+        if (r.status !== "IN_PROGRESS") {
+          sessionStorage.setItem(
+            "negotiation-result",
+            JSON.stringify({
+              scenario,
+              outcome: r.status === "AGREEMENT_REACHED" ? "Agreement reached" : "No agreement",
+              score: r.status === "AGREEMENT_REACHED" ? 85 : 40,
+              rounds: Math.min(round, maxRounds),
+              mode: "human",
+              completedAt: new Date().toISOString(),
+              finalOffer: r.final_offer != null ? Number(r.final_offer) : null,
+              conversation: all,
+              demo: false,
+            })
+          );
+        }
+        return all;
+      });
+    } catch (err) {
+      // Remove the human move and give the text back so it can be sent again.
+      setHistory((prev) => prev.filter((h) => h !== humanItem));
+      setMessage(text);
+      setError(
+        /503|high demand|UNAVAILABLE/i.test(err.message)
+          ? "Gemini is busy right now. Wait a few minutes and send again."
+          : /Failed to fetch/i.test(err.message)
+          ? "Could not reach the backend. Is it running on port 8000?"
+          : err.message
+      );
+    } finally {
+      setThinking(false);
+    }
   };
 
   const acceptAgreement = () => {
     if (!inProgress) return;
+
+    // In Practice Mode, accepting means taking the AI's latest offer.
+    const lastAi = [...history].reverse().find((h) => h.turn === "ai" && h.offer != null);
+    const finalOffer = practiceUsed && lastAi ? Number(lastAi.offer) : Number(offer);
 
     const finalResult = {
       scenario,
@@ -105,18 +240,19 @@ export default function NegotiationArena() {
       rounds: Math.min(round, maxRounds),
       mode,
       completedAt: new Date().toISOString(),
-      finalOffer: Number(offer),
+      finalOffer,
       conversation: history,
-      demo: true,
+      demo: !practiceUsed,
     };
 
     sessionStorage.setItem("negotiation-result", JSON.stringify(finalResult));
+    setOffer(finalOffer);
     setStatus("Agreement reached");
     setHistory((prev) => [
       ...prev,
       {
         speaker: "System",
-        text: `Agreement reached at ₹${Number(offer).toLocaleString("en-IN")}.`,
+        text: `Agreement reached at ${inr(finalOffer)}.`,
         type: "system",
       },
     ]);
@@ -149,6 +285,7 @@ export default function NegotiationArena() {
 
     setRunning(true);
     setAiRun(true);
+    setPracticeUsed(false);
     setUsage(null);
     setStatus("Negotiation in progress");
     setHistory([
@@ -229,6 +366,8 @@ export default function NegotiationArena() {
     setMessage("");
     setError("");
     setAiRun(false);
+    setPracticeUsed(false);
+    setThinking(false);
     setUsage(null);
     setStatus("Negotiation in progress");
     setMaxRoundsState(simulation?.rounds || 5);
@@ -237,6 +376,7 @@ export default function NegotiationArena() {
   };
 
   const progress = Math.min(100, (Math.min(round, maxRounds) / maxRounds) * 100);
+  const busy = running || thinking;
 
   return (
     <div className="arena-page">
@@ -248,7 +388,9 @@ export default function NegotiationArena() {
           </h1>
           <p>Practice negotiation and explore strategic decisions.</p>
         </div>
-        <span className="arena-demo">{aiRun ? "GEMINI AI vs AI" : "MOCK SIMULATION"}</span>
+        <span className="arena-demo">
+          {aiRun ? "GEMINI AI vs AI" : practiceUsed ? "GEMINI PRACTICE" : "READY"}
+        </span>
       </header>
 
       <div className="arena-overview">
@@ -258,7 +400,7 @@ export default function NegotiationArena() {
         </div>
         <div>
           <span>Mode</span>
-          <strong>{aiRun ? "AI vs AI (Gemini)" : mode === "human" ? "Human vs AI" : "AI vs AI demo"}</strong>
+          <strong>{aiRun ? "AI vs AI (Gemini)" : "Human vs AI (Gemini)"}</strong>
         </div>
         <div>
           <span>Round</span>
@@ -285,8 +427,27 @@ export default function NegotiationArena() {
               <div className={`arena-message ${item.type}`} key={index}>
                 <strong>{item.speaker}</strong>
                 <p>{item.text}</p>
+                {item.turn && (item.offer != null || item.action) && (
+                  <small>
+                    {item.offer != null ? `Offer ${inr(item.offer)}` : ""}
+                    {item.offer != null && item.action ? " · " : ""}
+                    {item.action}
+                  </small>
+                )}
+                {item.reasoning && (
+                  <details>
+                    <summary>Agent reasoning</summary>
+                    <p>{item.reasoning}</p>
+                  </details>
+                )}
               </div>
             ))}
+            {thinking && (
+              <div className="arena-message system">
+                <strong>System</strong>
+                <p>The AI is thinking...</p>
+              </div>
+            )}
           </div>
 
           {inProgress && !aiRun && (
@@ -300,14 +461,17 @@ export default function NegotiationArena() {
                     sendMessage();
                   }
                 }}
-                placeholder="Enter your offer or negotiation message..."
+                placeholder="Type your offer, for example: I can do 65000 for the batch."
+                disabled={thinking}
               />
-              <button onClick={sendMessage} disabled={!message.trim()}>
-                <Send size={17} />
-                Send
+              <button onClick={sendMessage} disabled={!message.trim() || thinking}>
+                {thinking ? <Loader2 size={17} className="spin" /> : <Send size={17} />}
+                {thinking ? "Waiting..." : "Send"}
               </button>
             </div>
           )}
+
+          {!aiRun && error && <p style={{ color: "#b42318", marginTop: 8 }}>{error}</p>}
 
           {status === "Agreement reached" && (
             <div className="arena-success">
@@ -321,13 +485,13 @@ export default function NegotiationArena() {
 
           {status === "Maximum rounds reached" && (
             <div className="arena-warning">
-              Maximum rounds reached. Accept an agreement or restart.
+              Maximum rounds reached. Accept the AI's last offer or restart.
             </div>
           )}
 
           {status === "Negotiation ended" && (
             <div className="arena-warning">
-              The negotiation ended without an agreement. Restart to try different agents.
+              The negotiation ended without an agreement. Restart to try again.
             </div>
           )}
 
@@ -337,12 +501,43 @@ export default function NegotiationArena() {
         <aside className="arena-sidebar">
           <div className="arena-side-card">
             <h3>
+              <User size={18} />
+              Practice Mode (Human vs AI)
+            </h3>
+
+            <label>You play</label>
+            <select
+              value={humanRole}
+              onChange={(e) => setHumanRole(e.target.value)}
+              disabled={busy || practiceUsed}
+            >
+              <option value="buyer">Buyer</option>
+              <option value="seller">Seller</option>
+            </select>
+
+            <label>AI opponent</label>
+            <select
+              value={opponentId}
+              onChange={(e) => setOpponentId(e.target.value)}
+              disabled={busy || practiceUsed}
+            >
+              {agents.map((a) => (
+                <option key={a.id} value={String(a.id)}>
+                  {a.name} ({a.personality})
+                </option>
+              ))}
+            </select>
+            <p>Type your price in the message, like "65000" or "65k". If there is no price, the Offer Management value is used. Restart to change role or opponent.</p>
+          </div>
+
+          <div className="arena-side-card">
+            <h3>
               <Bot size={18} />
               AI vs AI (Gemini)
             </h3>
 
             <label>Buyer agent</label>
-            <select value={buyerId} onChange={(e) => setBuyerId(e.target.value)} disabled={running}>
+            <select value={buyerId} onChange={(e) => setBuyerId(e.target.value)} disabled={busy}>
               {agents.map((a) => (
                 <option key={a.id} value={String(a.id)}>
                   {a.name} ({a.personality})
@@ -351,7 +546,7 @@ export default function NegotiationArena() {
             </select>
 
             <label>Seller agent</label>
-            <select value={sellerId} onChange={(e) => setSellerId(e.target.value)} disabled={running}>
+            <select value={sellerId} onChange={(e) => setSellerId(e.target.value)} disabled={busy}>
               {agents.map((a) => (
                 <option key={a.id} value={String(a.id)}>
                   {a.name} ({a.personality})
@@ -359,12 +554,12 @@ export default function NegotiationArena() {
               ))}
             </select>
 
-            <button className="arena-accept" onClick={runAiNegotiation} disabled={running}>
+            <button className="arena-accept" onClick={runAiNegotiation} disabled={busy}>
               {running ? <Loader2 size={17} className="spin" /> : <Bot size={17} />}
               {running ? "Negotiating..." : "Run AI Negotiation"}
             </button>
 
-            {error && <p style={{ color: "#b42318", marginTop: 8 }}>{error}</p>}
+            {aiRun && error && <p style={{ color: "#b42318", marginTop: 8 }}>{error}</p>}
           </div>
 
           <div className="arena-side-card">
@@ -372,15 +567,15 @@ export default function NegotiationArena() {
               <Target size={18} />
               Offer Management
             </h3>
-            <label>Proposed salary / value (₹)</label>
+            <label>Your offer (₹)</label>
             <input
               type="number"
               value={offer}
               onChange={(e) => setOffer(e.target.value)}
               min="0"
-              disabled={!inProgress || aiRun}
+              disabled={!inProgress || aiRun || thinking}
             />
-            <p>Current offer: ₹{Number(offer).toLocaleString("en-IN")}</p>
+            <p>Current offer: {inr(offer)}</p>
           </div>
 
           <div className="arena-side-card">
@@ -388,12 +583,12 @@ export default function NegotiationArena() {
             <button
               className="arena-accept"
               onClick={acceptAgreement}
-              disabled={!inProgress || aiRun}
+              disabled={!inProgress || aiRun || thinking}
             >
               <Handshake size={17} />
               Accept Agreement
             </button>
-            <button className="arena-reset" onClick={reset} disabled={running}>
+            <button className="arena-reset" onClick={reset} disabled={busy}>
               <RotateCcw size={17} />
               Restart
             </button>
@@ -413,7 +608,7 @@ export default function NegotiationArena() {
       </div>
 
       <p className="arena-disclaimer">
-        Human vs AI chat is still simulated locally. The AI vs AI card uses the real Gemini backend.
+        Both modes use the real Gemini backend: Practice Mode (you vs AI) and AI vs AI.
       </p>
     </div>
   );
