@@ -313,6 +313,7 @@ def _build_agent_prompt(
     tactical_instructions: str,
     history: Sequence[Mapping[str, Any]] | None,
     private_info: str,
+    deadlock_context: Mapping[str, Any] | None = None,
 ) -> str:
     personality_key = normalize_personality(personality)
     profile = PERSONALITY_PROFILES[personality_key]
@@ -328,6 +329,30 @@ def _build_agent_prompt(
         else ""
     )
 
+    deadlock_section = ""
+    if deadlock_context:
+        reason = str(deadlock_context.get("deadlock_reason") or deadlock_context.get("reason") or "Negotiation has stalled.")
+        suggested = deadlock_context.get("suggested_offer")
+        compromise = deadlock_context.get("compromise_offer")
+        guidance_lines = [
+            f"=== DEADLOCK RESOLUTION ALERT ===",
+            f"Status: {reason}",
+            "To avoid negotiation breakdown, do NOT repeat your previous offer or move backward.",
+        ]
+        if compromise is not None:
+            guidance_lines.append(
+                f"Suggested compromise anchor (only if within your hard limits): {format_price(float(compromise))}."
+            )
+        if suggested is not None:
+            guidance_lines.append(
+                f"Recommended concession target within your limits: {format_price(float(suggested))}."
+            )
+        guidance_lines.append(
+            "Make a meaningful concession within your limits, accept if the opponent's offer is acceptable, "
+            "or reject if no feasible agreement exists."
+        )
+        deadlock_section = "\n" + "\n".join(guidance_lines) + "\n"
+
     return (
         f"=== NEGOTIATION SCENARIO ===\n{formatted_scenario}\n\n"
         f"=== YOUR ROLE & PERSONA ===\n"
@@ -338,7 +363,8 @@ def _build_agent_prompt(
         f"Communication Style: {style}\n\n"
         f"=== NEGOTIATION GOALS ===\n{goals_text}\n\n"
         f"=== BUDGET & PRICE CONSTRAINTS ===\n{constraints_block}\n"
-        f"{private_section}\n"
+        f"{private_section}"
+        f"{deadlock_section}\n"
         f"=== PREVIOUS OFFER ANALYSIS ===\n{analysis['summary']}\n\n"
         f"=== CONVERSATION HISTORY ===\n{formatted_history}\n\n"
         f"=== DECISION & RESPONSE INSTRUCTIONS ===\n{tactical_instructions}\n"
@@ -359,6 +385,7 @@ def build_buyer_prompt(
     communication_style: str = "Professional",
     goals: Sequence[str] | str | None = None,
     private_info: str = "",
+    deadlock_context: Mapping[str, Any] | None = None,
 ) -> str:
     """Build a context-aware prompt for the Buyer AI agent."""
     if target_price <= 0 or max_budget <= 0:
@@ -399,6 +426,7 @@ def build_buyer_prompt(
         tactical_instructions=tactical_instructions,
         history=history,
         private_info=private_info,
+        deadlock_context=deadlock_context,
     )
 
 
@@ -411,6 +439,7 @@ def build_seller_prompt(
     communication_style: str = "Professional",
     goals: Sequence[str] | str | None = None,
     private_info: str = "",
+    deadlock_context: Mapping[str, Any] | None = None,
 ) -> str:
     """Build a context-aware prompt for the Seller AI agent."""
     if asking_price <= 0 or min_price <= 0:
@@ -451,4 +480,5 @@ def build_seller_prompt(
         tactical_instructions=tactical_instructions,
         history=history,
         private_info=private_info,
+        deadlock_context=deadlock_context,
     )

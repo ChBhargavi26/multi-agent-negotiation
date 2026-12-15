@@ -7,26 +7,61 @@ import {
 } from "lucide-react";
 import "./SimulationMode.css";
 
-export default function SimulationMode() {
-  const navigate = useNavigate();
-
-  const [mode, setMode] = useState("human");
-const [scenario, setScenario] = useState("Vendor Pricing Negotiation");
-  const [rounds, setRounds] = useState(5);
-  const [agents, setAgents] = useState(["Alex Morgan", "Sarah Chen"]);
-  const [started, setStarted] = useState(false);
-
-  const availableScenarios = [
+const DEFAULT_SCENARIOS = [
   "Vendor Pricing Negotiation",
   "Job Offer Negotiation",
   "Project Budget Allocation",
 ];
 
-  const availableAgents = [
-    "Alex Morgan",
-    "Sarah Chen",
-    "James Wilson",
-  ];
+const DEFAULT_AGENT_NAMES = [
+  "Alex Morgan",
+  "Sarah Chen",
+  "James Wilson",
+];
+
+function loadScenarioOptions() {
+  const options = [...DEFAULT_SCENARIOS];
+  let activeTitle = null;
+  try {
+    const active = JSON.parse(sessionStorage.getItem("active-negotiation-scenario") || "null");
+    if (active?.title?.trim()) {
+      activeTitle = active.title.trim();
+      if (!options.includes(activeTitle)) options.unshift(activeTitle);
+    }
+  } catch { /* ignore invalid session storage */ }
+  try {
+    const saved = JSON.parse(localStorage.getItem("negotiation-scenarios") || "[]");
+    if (Array.isArray(saved)) {
+      for (const item of saved) {
+        const title = item?.title?.trim();
+        if (title && !options.includes(title)) options.push(title);
+      }
+    }
+  } catch { /* ignore invalid local storage */ }
+  return { options, initialScenario: activeTitle || DEFAULT_SCENARIOS[0] };
+}
+
+function loadAgentNames() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("negotiation-agents") || "null");
+    if (Array.isArray(saved) && saved.length > 0) {
+      const names = saved.map((agent) => agent?.name?.trim()).filter(Boolean);
+      if (names.length > 0) return names;
+    }
+  } catch { /* ignore invalid local storage */ }
+  return DEFAULT_AGENT_NAMES;
+}
+
+export default function SimulationMode() {
+  const navigate = useNavigate();
+  const [{ options: availableScenarios, initialScenario }] = useState(loadScenarioOptions);
+  const [availableAgents] = useState(loadAgentNames);
+
+  const [mode, setMode] = useState("human");
+  const [scenario, setScenario] = useState(initialScenario);
+  const [rounds, setRounds] = useState(5);
+  const [agents, setAgents] = useState(() => availableAgents.slice(0, 2));
+  const [started, setStarted] = useState(false);
 
   const toggleAgent = (name) => {
     setAgents((current) =>

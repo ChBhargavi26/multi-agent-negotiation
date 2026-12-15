@@ -58,6 +58,11 @@ def _get_client():
 
 def call_gemini(prompt: str, system_instruction: str | None = None, json_mode: bool = True) -> str:
     """Send a prompt to Gemini and return the raw text. Retries on API errors, then tries the fallback model."""
+    try:
+        config.require_api_key()
+    except RuntimeError as exc:
+        raise LLMError(str(exc)) from exc
+
     from google.genai import types
 
     cfg = types.GenerateContentConfig(
@@ -78,7 +83,8 @@ def call_gemini(prompt: str, system_instruction: str | None = None, json_mode: b
                 last_error = LLMError(f"Empty response from {model}")
             except Exception as exc:  # network, quota, rate limit, bad key, model not found ...
                 last_error = exc
-                if "API key" in str(exc) or "PERMISSION_DENIED" in str(exc):
+                err_text = str(exc)
+                if "API key" in err_text or "GEMINI_API_KEY" in err_text or "PERMISSION_DENIED" in err_text:
                     raise LLMError(f"Gemini rejected the API key: {exc}") from exc
             if attempt < config.MAX_RETRIES:
                 time.sleep(delay)
