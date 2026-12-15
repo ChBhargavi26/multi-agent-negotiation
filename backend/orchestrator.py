@@ -43,7 +43,14 @@ import copy
 from collections.abc import Mapping
 from dataclasses import asdict, is_dataclass
 from typing import Any, Dict, List, Optional
-from token_tracker import tracker
+
+try:
+    from concession import DeadlockDetector, propose_deadlock_resolution
+    from token_tracker import tracker
+except ImportError:  # pragma: no cover
+    from backend.concession import DeadlockDetector, propose_deadlock_resolution
+    from backend.token_tracker import tracker
+
 
 class NegotiationOrchestrator:
     """Run a buyer-versus-seller negotiation from start to termination."""
@@ -54,9 +61,10 @@ class NegotiationOrchestrator:
     AGREEMENT_REACHED = "AGREEMENT_REACHED"
     NEGOTIATION_FAILED = "NEGOTIATION_FAILED"
     MAX_ROUNDS_REACHED = "MAX_ROUNDS_REACHED"
+    DEADLOCK_DETECTED = "DEADLOCK_DETECTED"
 
     TERMINAL_STATUSES = frozenset(
-        {AGREEMENT_REACHED, NEGOTIATION_FAILED, MAX_ROUNDS_REACHED}
+        {AGREEMENT_REACHED, NEGOTIATION_FAILED, MAX_ROUNDS_REACHED, DEADLOCK_DETECTED}
     )
 
     VALID_ACTIONS = frozenset({"ACCEPT", "COUNTER", "REJECT"})
@@ -69,11 +77,23 @@ class NegotiationOrchestrator:
         evaluator: Optional[Any] = None,
         max_rounds: int = 10,
         starting_speaker: str = "buyer",
+        enable_deadlock_detection: bool = True,
+        enable_deadlock_resolution: bool = True,
+        repeat_threshold: int = 2,
+        stagnation_threshold: int = 2,
+        min_progress_ratio: float = 0.01,
+        max_resolution_attempts: int = 1,
     ) -> None:
         if isinstance(max_rounds, bool) or not isinstance(max_rounds, int):
             raise ValueError("max_rounds must be a positive integer")
         if max_rounds < 1:
             raise ValueError("max_rounds must be at least 1")
+        if repeat_threshold < 1 or stagnation_threshold < 1:
+            raise ValueError("repeat_threshold and stagnation_threshold must be at least 1")
+        if min_progress_ratio < 0:
+            raise ValueError("min_progress_ratio must be non-negative")
+        if max_resolution_attempts < 0:
+            raise ValueError("max_resolution_attempts must be non-negative")
 
         for role, agent in (("buyer", buyer), ("seller", seller)):
             if not callable(getattr(agent, "respond", None)):
@@ -91,6 +111,15 @@ class NegotiationOrchestrator:
         self.evaluator = evaluator
         self.max_rounds = max_rounds
         self.starting_speaker = speaker
+        self.enable_deadlock_detection = bool(enable_deadlock_detection)
+        self.enable_deadlock_resolution = bool(enable_deadlock_resolution)
+        self.min_progress_ratio = float(min_progress_ratio)
+        self.max_resolution_attempts = int(max_resolution_attempts)
+        self.deadlock_detector = DeadlockDetector(
+            repeat_threshold=repeat_threshold,
+            stagnation_threshold=stagnation_threshold,
+            min_progress_ratio=min_progress_ratio,
+        )
 
         # Negotiation state
         self.history: List[Dict[str, Any]] = []
@@ -108,6 +137,22 @@ class NegotiationOrchestrator:
             "buyer": None,
             "seller": None,
         }
+
+        # Deadlock tracking state
+        self.deadlock_detected: bool = False
+        self.deadlock_resolved: bool = False
+        self.deadlock_reason: Optional[str] = None
+        self.deadlock_type: Optional[str] = None
+        self.deadlock_round: Optional[int] = None
+        self.resolution_attempts: int = 0
+        self.deadlock_events: List[Dict[str, Any]] = []
+        self._active_resolution: Optional[Dict[str, Any]] = None
+        self._resolution_baseline_gap: Optional[float] = None
+        self._resolution_baseline_offers: Dict[str, Optional[float]] = {
+            "buyer": None,
+            "seller": None,
+        }
+        self._resolution_turns_remaining: int = 0
 
     # ------------------------------------------------------------------
     # Public API
@@ -169,6 +214,13 @@ class NegotiationOrchestrator:
             "turns": self.turn_count,
             "rounds_completed": self.rounds_completed,
             "evaluations": copy.deepcopy(self.evaluations),
+            "deadlock_detected": self.deadlock_detected,
+            "deadlock_resolved": self.deadlock_resolved,
+            "deadlock_reason": self.deadlock_reason,
+            "deadlock_type": self.deadlock_type,
+            "deadlock_round": self.deadlock_round,
+            "resolution_attempts": self.resolution_attempts,
+            "deadlock_events": copy.deepcopy(self.deadlock_events),
         }
 
     def get_conversation(self) -> List[Dict[str, Any]]:
@@ -203,14 +255,45 @@ class NegotiationOrchestrator:
             raise RuntimeError("No speaker is scheduled for this turn")
 
         agent = self._agent_for(speaker)
-        with tracker.turn(self.current_round, speaker):
-            raw_response = agent.respond(self._history_snapshot())
+        deadlock_setter = getattr(agent, "set_deadlock_context", None)
+        if callable(deadlock_setter) and self._active_resolution is not None:
+            deadlock_setter(self._resolution_context_for(speaker))
+        try:
+            with tracker.turn(self.current_round, speaker):
+                raw_response = agent.respond(self._history_snapshot())
+        finally:
+            if callable(deadlock_setter):
+                deadlock_setter(None)
+
         response = self._normalise_agent_response(raw_response)
         result = self._evaluate_response(response)
 
         self._record_turn(speaker, response, result)
 
         if self._apply_termination(speaker, response, result):
+            if self._active_resolution is not None:
+                if self.status == self.AGREEMENT_REACHED:
+                    self.deadlock_resolved = True
+                    self.deadlock_events.append(
+                        {
+                            "event": "resolution_succeeded",
+                            "round": self.current_round,
+                            "reason": "Agreement reached following deadlock resolution.",
+                        }
+                    )
+                else:
+                    self.deadlock_events.append(
+                        {
+                            "event": "resolution_rejected",
+                            "round": self.current_round,
+                            "reason": "Negotiation ended by rejection during deadlock resolution.",
+                        }
+                    )
+                self._active_resolution = None
+                self._resolution_turns_remaining = 0
+            return
+
+        if self.enable_deadlock_detection and self._handle_deadlock():
             return
 
         self._advance_turn(speaker)
@@ -333,6 +416,7 @@ class NegotiationOrchestrator:
                 "message": response.get("message", ""),
                 "offer": self._copy_value(response.get("offer")),
                 "action": response["action"],
+                "reasoning": response.get("reasoning") or response.get("reason") or "",
             }
         )
 
@@ -425,6 +509,165 @@ class NegotiationOrchestrator:
             self.current_round += 1
 
         self.current_speaker = self._other_speaker(speaker)
+
+    # ------------------------------------------------------------------
+    # Deadlock detection and resolution helpers
+    # ------------------------------------------------------------------
+
+    def _terminate_deadlock(self, reason: str, event_name: str = "deadlock_terminated") -> bool:
+        self.status = self.DEADLOCK_DETECTED
+        self.termination_reason = reason
+        self.current_speaker = None
+        self._active_resolution = None
+        self._resolution_turns_remaining = 0
+        self.deadlock_events.append(
+            {
+                "event": event_name,
+                "round": self.current_round,
+                "reason": reason,
+            }
+        )
+        return True
+
+    def _resolution_context_for(self, speaker: str) -> Dict[str, Any]:
+        proposal = self._active_resolution or {}
+        suggested = (
+            proposal.get("suggested_buyer_offer")
+            if speaker == "buyer"
+            else proposal.get("suggested_seller_offer")
+        )
+        return {
+            "kind": proposal.get("kind"),
+            "deadlock_reason": proposal.get("deadlock_reason") or self.deadlock_reason,
+            "reason": proposal.get("reason"),
+            "compromise_offer": proposal.get("compromise_offer"),
+            "suggested_offer": suggested,
+        }
+
+    def _build_resolution_proposal(self, report: Any) -> Any:
+        return propose_deadlock_resolution(
+            buyer_offer=report.last_buyer_offer,
+            seller_offer=report.last_seller_offer,
+            buyer_target=getattr(self.buyer, "target_price", None),
+            buyer_max_budget=getattr(self.buyer, "max_budget", None),
+            seller_asking=getattr(self.seller, "asking_price", None),
+            seller_min_price=getattr(self.seller, "min_price", None),
+            buyer_personality=getattr(self.buyer, "personality", "balanced"),
+            seller_personality=getattr(self.seller, "personality", "balanced"),
+        )
+
+    def _has_resolution_progressed(self, report: Any) -> bool:
+        baseline = self._resolution_baseline_gap
+        curr_gap = report.current_gap
+        if baseline is not None and curr_gap is not None:
+            if curr_gap <= 1e-6:
+                return True
+            if (baseline - curr_gap) > max(baseline * self.min_progress_ratio, 1e-6):
+                return True
+
+        old_b = self._resolution_baseline_offers.get("buyer")
+        old_s = self._resolution_baseline_offers.get("seller")
+        new_b = report.last_buyer_offer
+        new_s = report.last_seller_offer
+        buyer_improved = old_b is not None and new_b is not None and (new_b - old_b) > 1e-6
+        seller_improved = old_s is not None and new_s is not None and (old_s - new_s) > 1e-6
+        return buyer_improved or seller_improved
+
+    def _handle_deadlock(self) -> bool:
+        report = self.deadlock_detector.inspect(self.history)
+        at_final_round_end = self.turn_count % 2 == 0 and self.current_round >= self.max_rounds
+
+        if self._resolution_turns_remaining > 0:
+            self._resolution_turns_remaining -= 1
+            progressed = self._has_resolution_progressed(report)
+
+            if self._resolution_turns_remaining == 0 or at_final_round_end:
+                if progressed:
+                    self.deadlock_resolved = True
+                    self.deadlock_events.append(
+                        {
+                            "event": "resolution_succeeded",
+                            "round": self.current_round,
+                            "reason": "Agents resumed meaningful concessions after deadlock resolution.",
+                            "current_gap": report.current_gap,
+                        }
+                    )
+                    self._active_resolution = None
+                    self._resolution_turns_remaining = 0
+                    return False
+
+                reason = (
+                    f"Deadlock unresolved after resolution attempt: "
+                    f"{self.deadlock_reason or report.reason or 'no progress made.'}"
+                )
+                return self._terminate_deadlock(reason, event_name="resolution_failed")
+
+            return False
+
+        if not report.detected:
+            return False
+
+        self.deadlock_detected = True
+        self.deadlock_reason = report.reason
+        self.deadlock_type = report.kind
+        self.deadlock_round = self.current_round
+        self.deadlock_events.append(
+            {
+                "event": "deadlock_detected",
+                "round": self.current_round,
+                "kind": report.kind,
+                "reason": report.reason,
+                "current_gap": report.current_gap,
+            }
+        )
+
+        if not self.enable_deadlock_resolution or self.resolution_attempts >= self.max_resolution_attempts:
+            return self._terminate_deadlock(
+                report.reason or "Negotiation deadlocked.",
+                event_name="deadlock_terminated",
+            )
+
+        proposal = self._build_resolution_proposal(report)
+        if not proposal.resolvable:
+            self.resolution_attempts += 1
+            self.deadlock_events.append(
+                {
+                    "event": "resolution_failed",
+                    "round": self.current_round,
+                    "reason": proposal.reason,
+                }
+            )
+            return self._terminate_deadlock(proposal.reason, event_name="resolution_unresolvable")
+
+        if at_final_round_end:
+            return self._terminate_deadlock(
+                report.reason or "Negotiation deadlocked at maximum rounds.",
+                event_name="deadlock_terminated",
+            )
+
+        self.resolution_attempts += 1
+        self._active_resolution = {
+            **proposal.to_dict(),
+            "kind": report.kind,
+            "deadlock_reason": report.reason,
+        }
+        self._resolution_baseline_gap = report.current_gap
+        self._resolution_baseline_offers = {
+            "buyer": report.last_buyer_offer,
+            "seller": report.last_seller_offer,
+        }
+        self._resolution_turns_remaining = 2
+        self.deadlock_events.append(
+            {
+                "event": "resolution_attempted",
+                "round": self.current_round,
+                "reason": proposal.reason,
+                "compromise_offer": proposal.compromise_offer,
+                "suggested_buyer_offer": proposal.suggested_buyer_offer,
+                "suggested_seller_offer": proposal.suggested_seller_offer,
+            }
+        )
+        return False
 
     # ------------------------------------------------------------------
     # Small helpers

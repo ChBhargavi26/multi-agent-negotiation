@@ -1,5 +1,6 @@
 
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   BriefcaseBusiness,
   Handshake,
@@ -65,6 +66,7 @@ const emptyScenario = {
 };
 
 export default function ScenarioStudio() {
+  const navigate = useNavigate();
   const [scenario, setScenario] = useState(emptyScenario);
   const [objectiveInput, setObjectiveInput] = useState("");
   const [issueInput, setIssueInput] = useState("");
@@ -76,7 +78,7 @@ export default function ScenarioStudio() {
   };
 
   const loadTemplate = (template) => {
-    const { Icon, id, ...data } = template;
+    const { Icon: _icon, id: _id, ...data } = template;
     setScenario(data);
     setSaved(false);
   };
@@ -131,7 +133,7 @@ export default function ScenarioStudio() {
       JSON.stringify(scenario)
     );
 
-    window.location.href = "/simulation";
+    navigate("/simulation");
   };
 
   return (
@@ -159,7 +161,7 @@ export default function ScenarioStudio() {
         </div>
 
         <div className="template-grid">
-          {templates.map(({ id, title, category, description, Icon, difficulty }) => (
+          {templates.map(({ id, title, category, description, difficulty }) => (
             <button
               className={`template-card ${scenario.title === title ? "selected" : ""}`}
               key={id}
