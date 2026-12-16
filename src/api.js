@@ -21,6 +21,10 @@ export function runPracticeTurn(payload) {
   return postJson("/practice/turn", payload);
 }
 
+export function checkDeadlock(payload) {
+  return postJson("/deadlock/check", payload);
+}
+
 // "Risk-Averse" -> "risk-averse", "Aggressive" -> "aggressive"
 const toPersonality = (p) => String(p || "balanced").trim().toLowerCase();
 
@@ -75,5 +79,25 @@ export function buildPracticePayload({
     human_message: humanMessage,
     round_no: roundNo,
     max_rounds: maxRounds,
+  };
+}
+
+export function buildDeadlockCheckPayload({ turns = [], buyerAgent, sellerAgent }) {
+  return {
+    history: turns
+      .filter((turn) => turn.type !== "system")
+      .map((turn, index) => ({
+        round: turn.round ?? Math.floor(index / 2) + 1,
+        speaker: turn.type === "seller" ? "seller" : "buyer",
+        message: turn.text || "",
+        offer: turn.offer == null ? null : Number(turn.offer),
+        action: turn.action || "COUNTER",
+      })),
+    buyer_target: buyerAgent?.minimum ? Number(buyerAgent.minimum) : null,
+    buyer_max_budget: buyerAgent?.maximum ? Number(buyerAgent.maximum) : null,
+    seller_asking: sellerAgent?.maximum ? Number(sellerAgent.maximum) : null,
+    seller_min_price: sellerAgent?.minimum ? Number(sellerAgent.minimum) : null,
+    buyer_personality: toPersonality(buyerAgent?.personality),
+    seller_personality: toPersonality(sellerAgent?.personality),
   };
 }
