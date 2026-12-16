@@ -332,22 +332,39 @@ class DeadlockDetector:
                 break
         return count
 
+    def _non_zero_deltas(self, offers: Sequence[float]) -> list[float]:
+        deltas: list[float] = []
+        for idx in range(1, len(offers)):
+            diff = offers[idx] - offers[idx - 1]
+            if abs(diff) > self.tolerance:
+                deltas.append(diff)
+        return deltas
+
+    def _has_recent_reversal(self, offers: Sequence[float]) -> bool:
+        deltas = self._non_zero_deltas(offers)
+        return (
+            len(deltas) >= 2
+            and (deltas[-2] * deltas[-1] < 0)
+            and (min(offers[:-1]) - self.tolerance <= offers[-1] <= max(offers[:-1]) + self.tolerance)
+        )
+
     def _is_oscillating(self, offers: Sequence[float]) -> bool:
         if len(offers) < 3:
             return False
-        # ABA bounce-back or ABAB alternation where the latest offer reverts to an earlier offer.
+        # ABA bounce-back or return to any earlier distinct offer (e.g. A -> B -> C -> A).
+        if not math.isclose(offers[-1], offers[-2], rel_tol=0.0, abs_tol=self.tolerance):
+            for earlier in offers[:-2]:
+                if math.isclose(offers[-1], earlier, rel_tol=0.0, abs_tol=self.tolerance):
+                    return True
+        # Varying-price zigzag oscillation: 2+ consecutive direction reversals that remain inside prior bounds.
+        deltas = self._non_zero_deltas(offers)
         if (
-            math.isclose(offers[-1], offers[-3], rel_tol=0.0, abs_tol=self.tolerance)
-            and not math.isclose(offers[-1], offers[-2], rel_tol=0.0, abs_tol=self.tolerance)
+            len(deltas) >= 3
+            and (deltas[-3] * deltas[-2] < 0)
+            and (deltas[-2] * deltas[-1] < 0)
+            and (min(offers[:-1]) - self.tolerance <= offers[-1] <= max(offers[:-1]) + self.tolerance)
         ):
             return True
-        if len(offers) >= 4:
-            if (
-                math.isclose(offers[-1], offers[-3], rel_tol=0.0, abs_tol=self.tolerance)
-                and math.isclose(offers[-2], offers[-4], rel_tol=0.0, abs_tol=self.tolerance)
-                and not math.isclose(offers[-1], offers[-2], rel_tol=0.0, abs_tol=self.tolerance)
-            ):
-                return True
         return False
 
     @staticmethod
@@ -412,6 +429,12 @@ class DeadlockDetector:
             oscillating_speakers.append("buyer")
         if self._is_oscillating(seller_offers):
             oscillating_speakers.append("seller")
+        if (
+            not oscillating_speakers
+            and self._has_recent_reversal(buyer_offers)
+            and self._has_recent_reversal(seller_offers)
+        ):
+            oscillating_speakers = ["buyer", "seller"]
 
         round_gaps = self._extract_round_gaps(entries)
         current_gap = round_gaps[-1][1] if round_gaps else None

@@ -531,3 +531,55 @@ def test_all_three_scenarios_ai_vs_ai_mode(
     assert result["status"] == NegotiationOrchestrator.AGREEMENT_REACHED
     assert seller_min <= result["final_offer"] <= buyer_max
     assert result["rounds_completed"] <= 6
+
+
+def test_detection_varying_price_oscillation_and_multi_turn_cycle():
+    # Agents keep changing prices (42k -> 46k -> 43k -> 46.5k vs 58k -> 54k -> 57k -> 53.5k) -> must detect oscillation!
+    buyer = SequenceAgent([
+        {"action": "COUNTER", "offer": 42000, "message": "42k"},
+        {"action": "COUNTER", "offer": 46000, "message": "46k"},
+        {"action": "COUNTER", "offer": 43000, "message": "43k"},
+        {"action": "COUNTER", "offer": 46500, "message": "46.5k"},
+    ])
+    seller = SequenceAgent([
+        {"action": "COUNTER", "offer": 58000, "message": "58k"},
+        {"action": "COUNTER", "offer": 54000, "message": "54k"},
+        {"action": "COUNTER", "offer": 57000, "message": "57k"},
+        {"action": "COUNTER", "offer": 53500, "message": "53.5k"},
+    ])
+    orch = NegotiationOrchestrator(
+        buyer,
+        seller,
+        RuleBasedEvaluator(),
+        max_rounds=5,
+        enable_deadlock_resolution=False,
+    )
+    result = orch.run_negotiation()
+    assert result["status"] == NegotiationOrchestrator.DEADLOCK_DETECTED
+    assert result["deadlock_detected"] is True
+    assert result["deadlock_type"] == "oscillation"
+
+    # 3-step return cycle: 42k -> 44k -> 46k -> 42k
+    buyer_cycle = SequenceAgent([
+        {"action": "COUNTER", "offer": 42000, "message": "42k"},
+        {"action": "COUNTER", "offer": 44000, "message": "44k"},
+        {"action": "COUNTER", "offer": 46000, "message": "46k"},
+        {"action": "COUNTER", "offer": 42000, "message": "Back to 42k"},
+    ])
+    seller_steady = SequenceAgent([
+        {"action": "COUNTER", "offer": 60000, "message": "60k"},
+        {"action": "COUNTER", "offer": 58000, "message": "58k"},
+        {"action": "COUNTER", "offer": 56000, "message": "56k"},
+        {"action": "COUNTER", "offer": 55000, "message": "55k"},
+    ])
+    orch_cycle = NegotiationOrchestrator(
+        buyer_cycle,
+        seller_steady,
+        RuleBasedEvaluator(),
+        max_rounds=5,
+        enable_deadlock_resolution=False,
+    )
+    res_cycle = orch_cycle.run_negotiation()
+    assert res_cycle["status"] == NegotiationOrchestrator.DEADLOCK_DETECTED
+    assert res_cycle["deadlock_detected"] is True
+    assert res_cycle["deadlock_type"] == "oscillation"

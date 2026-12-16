@@ -407,3 +407,94 @@ def test_deadlock_check_endpoint_converging_and_deadlocked_histories():
     assert d_data["resolution"]["resolvable"] is True
     assert d_data["resolution"]["suggested_buyer_offer"] > 45000
 
+
+def test_api_all_four_runtime_deadlock_scenarios():
+    # 1. Both agents repeatedly offer the same prices (at non-overlapping limits -> DEADLOCK_DETECTED)
+    def same_price_llm(prompt, system_instruction=None):
+        if "BUYER" in (system_instruction or ""):
+            return {"decision": "counter", "offer": {"price": 45000}, "message": "45k", "reasoning": "Repeat"}
+        return {"decision": "counter", "offer": {"price": 60000}, "message": "60k", "reasoning": "Repeat"}
+
+    with patch.object(agents, "get_agent_reply_safe", side_effect=same_price_llm):
+        r1 = client.post(
+            "/negotiate/run",
+            json={
+                "scenario": "Vendor Pricing Negotiation",
+                "buyer": {"target_price": 40000, "max_budget": 45000, "personality": "aggressive"},
+                "seller": {"asking_price": 65000, "min_price": 60000, "personality": "aggressive"},
+                "max_rounds": 5,
+            },
+        ).json()
+    assert r1["status"] == "DEADLOCK_DETECTED"
+    assert r1["deadlock_detected"] is True
+
+    # 2. Both agents make extremely small price changes (50/turn on 20,000 gap) -> deadlock detected & resolved
+    b_tiny = iter([40000, 40050, 40100, 40150, 50000])
+    s_tiny = iter([60000, 59950, 59900, 59850, 50000])
+
+    def tiny_llm(prompt, system_instruction=None):
+        p = next(b_tiny if "BUYER" in (system_instruction or "") else s_tiny)
+        decision = "accept" if p == 50000 else "counter"
+        return {"decision": decision, "offer": {"price": p}, "message": f"{p}", "reasoning": "Tiny step"}
+
+    with patch.object(agents, "get_agent_reply_safe", side_effect=tiny_llm):
+        r2 = client.post(
+            "/negotiate/run",
+            json={
+                "scenario": "Vendor Pricing Negotiation",
+                "buyer": {"target_price": 40000, "max_budget": 55000, "personality": "aggressive"},
+                "seller": {"asking_price": 60000, "min_price": 48000, "personality": "aggressive"},
+                "max_rounds": 5,
+            },
+        ).json()
+    assert r2["deadlock_detected"] is True
+    assert r2["deadlock_type"] == "no_progress"
+    assert r2["deadlock_resolved"] is True
+
+    # 3. Both agents keep oscillating between varying prices -> oscillation detected & resolved
+    b_osc = iter([42000, 46000, 43000, 46500, 43500])
+    s_osc = iter([58000, 54000, 57000, 53500, 56500])
+
+    def osc_llm(prompt, system_instruction=None):
+        p = next(b_osc if "BUYER" in (system_instruction or "") else s_osc, 50000)
+        return {"decision": "counter", "offer": {"price": p}, "message": f"{p}", "reasoning": "Oscillating"}
+
+    with patch.object(agents, "get_agent_reply_safe", side_effect=osc_llm):
+        r3 = client.post(
+            "/negotiate/run",
+            json={
+                "scenario": "Vendor Pricing Negotiation",
+                "buyer": {"target_price": 42000, "max_budget": 55000, "personality": "balanced"},
+                "seller": {"asking_price": 58000, "min_price": 48000, "personality": "balanced"},
+                "max_rounds": 5,
+            },
+        ).json()
+    assert r3["deadlock_detected"] is True
+    assert r3["deadlock_type"] == "oscillation"
+    assert r3["deadlock_resolved"] is True
+
+    # 4. Both agents make meaningful concessions -> NO deadlock triggered
+    b_conv = iter([40000, 44000, 48000, 50000])
+    s_conv = iter([60000, 55000, 51000])
+
+    def conv_llm(prompt, system_instruction=None):
+        if "BUYER" in (system_instruction or ""):
+            p = next(b_conv)
+            return {"decision": "accept" if p == 50000 else "counter", "offer": {"price": p}, "message": f"{p}", "reasoning": "Converging"}
+        p = next(s_conv)
+        return {"decision": "counter", "offer": {"price": p}, "message": f"{p}", "reasoning": "Converging"}
+
+    with patch.object(agents, "get_agent_reply_safe", side_effect=conv_llm):
+        r4 = client.post(
+            "/negotiate/run",
+            json={
+                "scenario": "Vendor Pricing Negotiation",
+                "buyer": {"target_price": 40000, "max_budget": 55000, "personality": "balanced"},
+                "seller": {"asking_price": 60000, "min_price": 48000, "personality": "balanced"},
+                "max_rounds": 5,
+            },
+        ).json()
+    assert r4["status"] == "AGREEMENT_REACHED"
+    assert r4["deadlock_detected"] is False
+    assert r4["deadlock_events"] == []
+
