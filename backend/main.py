@@ -1,12 +1,13 @@
 ﻿"""Member 5: FastAPI application for the Pactora negotiation platform."""
 
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from agents import BuyerAgent, SellerAgent
+from concession import DeadlockDetector, propose_deadlock_resolution
 from evaluator import RuleBasedEvaluator
 from orchestrator import NegotiationOrchestrator
 from practice import router as practice_router
@@ -51,9 +52,45 @@ class NegotiationRequest(BaseModel):
     starting_speaker: str = "buyer"
 
 
+class DeadlockCheckRequest(BaseModel):
+    history: List[Dict[str, Any]] = []
+    buyer_target: Optional[float] = None
+    buyer_max_budget: Optional[float] = None
+    seller_asking: Optional[float] = None
+    seller_min_price: Optional[float] = None
+    buyer_personality: str = "balanced"
+    seller_personality: str = "balanced"
+
+
 @app.get("/health")
 def health() -> Dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/deadlock/check")
+def check_deadlock(req: DeadlockCheckRequest) -> Dict[str, Any]:
+    """Run existing Milestone 3 deadlock detection and resolution analysis on turn history."""
+    try:
+        detector = DeadlockDetector()
+        report = detector.inspect(req.history)
+        result = report.to_dict()
+        if report.detected:
+            proposal = propose_deadlock_resolution(
+                buyer_offer=report.last_buyer_offer,
+                seller_offer=report.last_seller_offer,
+                buyer_target=req.buyer_target,
+                buyer_max_budget=req.buyer_max_budget,
+                seller_asking=req.seller_asking,
+                seller_min_price=req.seller_min_price,
+                buyer_personality=req.buyer_personality,
+                seller_personality=req.seller_personality,
+            )
+            result["resolution"] = proposal.to_dict()
+        else:
+            result["resolution"] = None
+        return result
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.post("/negotiate/run")

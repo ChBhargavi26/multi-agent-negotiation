@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Activity, AlertTriangle, Bot, ChevronDown, CircleDot, Clock3, Handshake, MessageSquare, Play, RotateCcw, Send, ShieldCheck, Sparkles, Target, TrendingUp, Trophy, UserRound, Wallet } from "lucide-react";
-import { runNegotiation, runPracticeTurn, buildPayload, buildPracticePayload } from "../api";
+import { Activity, AlertTriangle, Bot, CheckCircle2, ChevronDown, CircleDot, Clock3, Handshake, MessageSquare, Play, RotateCcw, Send, ShieldCheck, Sparkles, Target, TrendingUp, Trophy, UserRound, Wallet } from "lucide-react";
+import { runNegotiation, runPracticeTurn, checkDeadlock, buildPayload, buildPracticePayload, buildDeadlockCheckPayload } from "../api";
 import "./NegotiationArena.css";
 
 const FALLBACK_AGENTS = [
@@ -55,6 +55,25 @@ function formatBackendError(err) {
   return msg || "Could not reach the backend. Check that it is running on port 8000.";
 }
 
+function describeProcesses({ deadlockInfo, buyer, seller, aiRun }) {
+  const buyerLabel = aiRun ? `Buyer (${buyer?.name || "Buyer"})` : "You (Buyer)";
+  const sellerLabel = `Seller (${seller?.name || "Seller"})`;
+  if (!deadlockInfo?.detected || deadlockInfo?.resolved) return `${buyerLabel} ↔ ${sellerLabel}`;
+  if (deadlockInfo.type === "repeated_buyer") return `${buyerLabel} [stalled] ↔ ${sellerLabel}`;
+  if (deadlockInfo.type === "repeated_seller") return `${sellerLabel} [stalled] ↔ ${buyerLabel}`;
+  return `${buyerLabel} ↔ ${sellerLabel}`;
+}
+
+function describeResources({ buyer, seller, deadlockInfo, aiRun }) {
+  const limits = aiRun
+    ? `Budget ≤ ${money(buyer?.maximum)} · Floor ≥ ${money(seller?.minimum)}`
+    : `Seller floor ≥ ${money(seller?.minimum)} · Ask ≤ ${money(seller?.maximum)}`;
+  if (deadlockInfo?.currentGap != null && deadlockInfo.currentGap > 0) {
+    return `Offer Price (${limits} · Gap ${money(deadlockInfo.currentGap)})`;
+  }
+  return `Offer Price (${limits})`;
+}
+
 export default function NegotiationArena() {
   const navigate = useNavigate();
   const [simulation] = useState(() => {
@@ -76,6 +95,8 @@ export default function NegotiationArena() {
   const [maxRounds, setMaxRounds] = useState(simulation?.rounds || 5);
   const [expanded, setExpanded] = useState({ 0: true });
   const [deadlockInfo, setDeadlockInfo] = useState(null);
+  const [deadlockLoading, setDeadlockLoading] = useState(false);
+  const [deadlockError, setDeadlockError] = useState("");
 
   const scenario = simulation?.scenario || "Enterprise software licence";
   const mode = simulation?.mode || "human";
@@ -91,6 +112,79 @@ export default function NegotiationArena() {
     sessionStorage.setItem("negotiation-result", JSON.stringify(payload));
   };
 
+  const evaluateHumanDeadlock = async (turns, agreedNow = false) => {
+    setDeadlockLoading(true);
+    setDeadlockError("");
+    try {
+      const report = await checkDeadlock(
+        buildDeadlockCheckPayload({
+          turns,
+          buyerAgent: buyer,
+          sellerAgent: seller,
+        })
+      );
+      if (report.detected) {
+        const res = report.resolution;
+        const events = [
+          {
+            event: "deadlock_detected",
+            round: report.round_number,
+            reason: report.reason,
+          },
+        ];
+        if (res) {
+          events.push({
+            event: res.resolvable ? "resolution_proposed" : "resolution_unresolvable",
+            round: report.round_number,
+            reason: res.reason,
+          });
+        }
+        setDeadlockInfo({
+          detected: true,
+          resolved: agreedNow,
+          type: report.kind || null,
+          reason: report.reason || null,
+          round: report.round_number ?? null,
+          currentGap: report.current_gap ?? null,
+          resolutionAttempts: res ? 1 : 0,
+          resolution: res || null,
+          events,
+        });
+      } else if (deadlockInfo?.detected) {
+        setDeadlockInfo((prev) => ({
+          ...prev,
+          resolved: true,
+          currentGap: report.current_gap ?? 0,
+          resolution: null,
+          events: [
+            ...(prev?.events || []),
+            {
+              event: "resolution_succeeded",
+              round: report.round_number || round,
+              reason: "Negotiation progress resumed after deadlock warning.",
+            },
+          ],
+        }));
+      } else {
+        setDeadlockInfo({
+          detected: false,
+          resolved: false,
+          type: null,
+          reason: null,
+          round: report.round_number ?? null,
+          currentGap: report.current_gap ?? null,
+          resolutionAttempts: 0,
+          resolution: null,
+          events: [],
+        });
+      }
+    } catch (err) {
+      setDeadlockError(formatBackendError(err));
+    } finally {
+      setDeadlockLoading(false);
+    }
+  };
+
   const sendMessage = async () => {
     if (!message.trim() || !inProgress || running) return;
     const current = Number(offer);
@@ -99,8 +193,10 @@ export default function NegotiationArena() {
       return;
     }
     setError("");
+    setDeadlockError("");
     const userMessage = message.trim();
     const humanTurn = makeTurn({
+      round,
       speaker: "You · Buyer",
       text: userMessage,
       type: "buyer",
@@ -131,6 +227,7 @@ export default function NegotiationArena() {
       const action = String(reply.decision || "counter").toUpperCase();
       const aiOffer = reply.offer == null ? undefined : Number(reply.offer);
       const aiTurn = makeTurn({
+        round,
         speaker: `Seller · ${seller?.name || "AI"}`,
         text: reply.message || "Counteroffer submitted.",
         type: "seller",
@@ -157,6 +254,18 @@ export default function NegotiationArena() {
         setHistory(complete);
         setOffer(Number(agreedValue));
         setStatus("Agreement reached");
+        if (deadlockInfo?.detected) {
+          setDeadlockInfo((prev) => ({
+            ...prev,
+            resolved: true,
+            currentGap: 0,
+            resolution: null,
+            events: [
+              ...(prev?.events || []),
+              { event: "resolution_succeeded", round, reason: "Agreement reached." },
+            ],
+          }));
+        }
         saveResult({
           scenario,
           outcome: "Agreement reached",
@@ -205,6 +314,7 @@ export default function NegotiationArena() {
         ];
         setHistory(complete);
         setStatus("Round limit reached");
+        await evaluateHumanDeadlock(updated);
         saveResult({
           scenario,
           outcome: "Max rounds reached",
@@ -220,6 +330,7 @@ export default function NegotiationArena() {
         setHistory(updated);
         if (aiOffer != null) setOffer(aiOffer);
         setRound((previous) => Math.min(previous + 1, maxRounds));
+        await evaluateHumanDeadlock(updated);
       }
     } catch (err) {
       setError(formatBackendError(err));
@@ -244,6 +355,18 @@ export default function NegotiationArena() {
     ];
     setHistory(complete);
     setStatus("Agreement reached");
+    const resolvedAfterDeadlock = Boolean(deadlockInfo?.detected);
+    if (resolvedAfterDeadlock) {
+      setDeadlockInfo((prev) => ({
+        ...prev,
+        resolved: true,
+        currentGap: 0,
+        events: [
+          ...(prev?.events || []),
+          { event: "resolution_succeeded", round, reason: "Agreement confirmed in arena." },
+        ],
+      }));
+    }
     saveResult({
       scenario,
       outcome: "Agreement reached",
@@ -253,12 +376,20 @@ export default function NegotiationArena() {
       completedAt: new Date().toISOString(),
       finalOffer: acceptedOffer,
       conversation: complete,
+      deadlockDetected: resolvedAfterDeadlock,
+      deadlockResolved: resolvedAfterDeadlock,
+      deadlockType: deadlockInfo?.type || null,
+      deadlockReason: deadlockInfo?.reason || null,
+      deadlockRound: deadlockInfo?.round ?? null,
+      resolutionAttempts: deadlockInfo?.resolutionAttempts ?? 0,
+      deadlockEvents: deadlockInfo?.events || [],
       demo: false,
     });
   };
 
   const runAiNegotiation = async () => {
     setError("");
+    setDeadlockError("");
     setDeadlockInfo(null);
     if (!buyer || !seller || buyerId === sellerId) {
       setError("Choose two different agents, one as Buyer and one as Seller.");
@@ -274,6 +405,7 @@ export default function NegotiationArena() {
       return;
     }
     setRunning(true);
+    setDeadlockLoading(true);
     setAiRun(true);
     setStatus("In progress");
     setHistory([{ ...WELCOME, text: "Buyer and Seller agents are preparing their opening positions. Running AI vs AI negotiation…" }]);
@@ -290,12 +422,19 @@ export default function NegotiationArena() {
       const agreed = result.status === "AGREEMENT_REACHED";
       const uiStatus = mapBackendStatus(result.status);
       const finalOffer = result.final_offer ?? null;
+      const buyerTurns = (result.history || []).filter((t) => t.speaker === "buyer" && t.offer != null && t.action !== "REJECT");
+      const sellerTurns = (result.history || []).filter((t) => t.speaker === "seller" && t.offer != null && t.action !== "REJECT");
+      const lastB = buyerTurns.length ? Number(buyerTurns[buyerTurns.length - 1].offer) : null;
+      const lastS = sellerTurns.length ? Number(sellerTurns[sellerTurns.length - 1].offer) : null;
+      const currentGap = agreed ? 0 : (lastB != null && lastS != null ? Math.max(0, lastS - lastB) : null);
+
       const deadlock = {
         detected: Boolean(result.deadlock_detected),
         resolved: Boolean(result.deadlock_resolved),
         type: result.deadlock_type || null,
         reason: result.deadlock_reason || null,
         round: result.deadlock_round ?? null,
+        currentGap,
         resolutionAttempts: result.resolution_attempts ?? 0,
         events: Array.isArray(result.deadlock_events) ? result.deadlock_events : [],
       };
@@ -346,11 +485,14 @@ export default function NegotiationArena() {
         demo: false,
       });
     } catch (err) {
-      setError(formatBackendError(err));
+      const formatted = formatBackendError(err);
+      setError(formatted);
+      setDeadlockError(formatted);
       setAiRun(false);
       setHistory([WELCOME]);
     } finally {
       setRunning(false);
+      setDeadlockLoading(false);
     }
   };
 
@@ -361,6 +503,8 @@ export default function NegotiationArena() {
     setError("");
     setAiRun(false);
     setDeadlockInfo(null);
+    setDeadlockError("");
+    setDeadlockLoading(false);
     setStatus("In progress");
     setMaxRounds(simulation?.rounds || 5);
     setHistory([WELCOME]);
@@ -370,6 +514,23 @@ export default function NegotiationArena() {
 
   const toggleReason = (index) => setExpanded((previous) => ({ ...previous, [index]: !previous[index] }));
   const statusClass = status === "Agreement reached" ? "open" : !inProgress ? "closed" : "firm";
+  const hasNegotiated = history.some((turn) => turn.type !== "system");
+  const deadlockStatusText = deadlockLoading
+    ? "Checking…"
+    : deadlockInfo?.detected
+      ? "Deadlock Detected"
+      : "No Deadlock";
+  const resolutionStatusText = deadlockLoading
+    ? "Analyzing…"
+    : deadlockInfo?.detected
+      ? deadlockInfo.resolved
+        ? "Resolved"
+        : "Unresolved"
+      : hasNegotiated
+        ? "Not Required"
+        : "Standby";
+  const processesInvolved = describeProcesses({ deadlockInfo, buyer, seller, aiRun });
+  const resourcesInvolved = describeResources({ buyer, seller, deadlockInfo, aiRun });
 
   return (
     <div className="arena-page">
@@ -460,30 +621,79 @@ export default function NegotiationArena() {
             </div>
           </section>
 
-          {deadlockInfo?.detected && (
-            <section className="arena-panel arena-deadlock-card" aria-label="Deadlock status">
-              <div className="arena-panel-head">
-                <div><h3>Deadlock & resolution</h3><p>Milestone 3 engine telemetry</p></div>
-                <AlertTriangle size={17} color={deadlockInfo.resolved ? "#6eddbb" : "#ff9ba9"} />
-              </div>
-              <div className="arena-side-content">
-                <div className="arena-metric-list">
-                  <div className="arena-mini-metric"><span>Type</span><strong>{deadlockInfo.type || "deadlock"}</strong></div>
-                  <div className="arena-mini-metric"><span>Resolution</span><strong>{deadlockInfo.resolved ? "Recovered" : "Unresolved"}</strong></div>
+          <section
+            className={`arena-panel arena-deadlock-card ${
+              deadlockInfo?.detected ? (deadlockInfo.resolved ? "is-resolved" : "is-detected") : ""
+            }`}
+            aria-label="Deadlock monitor"
+          >
+            <div className="arena-panel-head">
+              <div><h3>Deadlock monitor</h3><p>Live detection & resolution</p></div>
+              {deadlockInfo?.detected && deadlockInfo.resolved ? (
+                <CheckCircle2 size={17} color="#6eddbb" />
+              ) : (
+                <AlertTriangle size={17} color={deadlockInfo?.detected ? "#ff9ba9" : "#9d91ff"} />
+              )}
+            </div>
+            <div className="arena-side-content">
+              {deadlockInfo?.detected && !deadlockInfo.resolved && (
+                <div className="arena-deadlock-banner warning" role="status">
+                  <AlertTriangle size={14} />
+                  <span>
+                    <strong>Deadlock Detected</strong>
+                    {deadlockInfo.type ? ` (${deadlockInfo.type})` : ""}
+                    {deadlockInfo.reason ? ` — ${deadlockInfo.reason}` : ""}
+                  </span>
                 </div>
-                {deadlockInfo.reason && <p className="arena-deadlock-reason">{deadlockInfo.reason}</p>}
-                {deadlockInfo.events.length > 0 && (
-                  <ul className="arena-deadlock-events">
-                    {deadlockInfo.events.map((ev, idx) => (
-                      <li key={`${ev.event}-${idx}`}>
-                        <strong>{ev.event}</strong> (R{ev.round}): {ev.reason}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+              )}
+              {deadlockInfo?.detected && deadlockInfo.resolved && (
+                <div className="arena-deadlock-banner success" role="status">
+                  <CheckCircle2 size={14} />
+                  <span>
+                    <strong>Deadlock Resolved</strong> — progress recovered
+                    {deadlockInfo.resolutionAttempts ? ` (${deadlockInfo.resolutionAttempts} attempt)` : ""}.
+                  </span>
+                </div>
+              )}
+              <div className="arena-metric-list">
+                <div className="arena-mini-metric">
+                  <span>Deadlock status</span>
+                  <strong className={deadlockInfo?.detected && !deadlockInfo.resolved ? "text-danger" : deadlockInfo?.resolved ? "text-success" : ""}>
+                    {deadlockStatusText}
+                  </strong>
+                </div>
+                <div className="arena-mini-metric">
+                  <span>Resolution status</span>
+                  <strong className={deadlockInfo?.resolved ? "text-success" : deadlockInfo?.detected ? "text-warn" : ""}>
+                    {resolutionStatusText}
+                  </strong>
+                </div>
               </div>
-            </section>
-          )}
+              <div className="arena-deadlock-details">
+                <div className="arena-deadlock-row">
+                  <span>Processes involved</span>
+                  <strong>{processesInvolved}</strong>
+                </div>
+                <div className="arena-deadlock-row">
+                  <span>Resources involved</span>
+                  <strong>{resourcesInvolved}</strong>
+                </div>
+              </div>
+              {deadlockInfo?.resolution?.reason && (
+                <p className="arena-deadlock-reason">{deadlockInfo.resolution.reason}</p>
+              )}
+              {deadlockError && <div className="arena-error arena-deadlock-err" role="alert">{deadlockError}</div>}
+              {deadlockInfo?.events?.length > 0 && (
+                <ul className="arena-deadlock-events">
+                  {deadlockInfo.events.map((ev, idx) => (
+                    <li key={`${ev.event}-${idx}`}>
+                      <strong>{ev.event}</strong>{ev.round ? ` (R${ev.round})` : ""}: {ev.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
 
           <section className="arena-panel">
             <div className="arena-panel-head"><div><h3>Round metrics</h3><p>Session health at a glance</p></div><TrendingUp size={17} color="#6eddbb" /></div>

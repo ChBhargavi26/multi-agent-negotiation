@@ -353,3 +353,57 @@ def test_practice_mode_reject_and_error_handling():
         )
     assert r_err.status_code == 500
     assert "LLM outage" in r_err.json()["detail"]
+
+
+# ======================================================================
+# DEADLOCK CHECK API TESTS (/deadlock/check)
+# ======================================================================
+
+
+def test_deadlock_check_endpoint_converging_and_deadlocked_histories():
+    converging = client.post(
+        "/deadlock/check",
+        json={
+            "history": [
+                {"round": 1, "speaker": "buyer", "offer": 45000, "action": "COUNTER"},
+                {"round": 1, "speaker": "seller", "offer": 60000, "action": "COUNTER"},
+                {"round": 2, "speaker": "buyer", "offer": 50000, "action": "COUNTER"},
+                {"round": 2, "speaker": "seller", "offer": 55000, "action": "COUNTER"},
+            ],
+            "buyer_target": 45000,
+            "buyer_max_budget": 54000,
+            "seller_asking": 60000,
+            "seller_min_price": 50000,
+        },
+    )
+    assert converging.status_code == 200
+    c_data = converging.json()
+    assert c_data["detected"] is False
+    assert c_data["resolution"] is None
+
+    deadlocked = client.post(
+        "/deadlock/check",
+        json={
+            "history": [
+                {"round": 1, "speaker": "buyer", "offer": 45000, "action": "COUNTER"},
+                {"round": 1, "speaker": "seller", "offer": 60000, "action": "COUNTER"},
+                {"round": 2, "speaker": "buyer", "offer": 45000, "action": "COUNTER"},
+                {"round": 2, "speaker": "seller", "offer": 59000, "action": "COUNTER"},
+                {"round": 3, "speaker": "buyer", "offer": 45000, "action": "COUNTER"},
+            ],
+            "buyer_target": 45000,
+            "buyer_max_budget": 55000,
+            "seller_asking": 60000,
+            "seller_min_price": 50000,
+            "buyer_personality": "balanced",
+            "seller_personality": "collaborative",
+        },
+    )
+    assert deadlocked.status_code == 200
+    d_data = deadlocked.json()
+    assert d_data["detected"] is True
+    assert d_data["kind"] == "repeated_buyer"
+    assert d_data["resolution"] is not None
+    assert d_data["resolution"]["resolvable"] is True
+    assert d_data["resolution"]["suggested_buyer_offer"] > 45000
+
