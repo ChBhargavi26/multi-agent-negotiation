@@ -85,7 +85,8 @@ export default function SimulationMode() {
       agents,
       status: "running",
       startedAt: new Date().toISOString(),
-      demo: true,
+      autoStart: true,
+      demo: false,
     };
 
     sessionStorage.setItem(
@@ -93,7 +94,7 @@ export default function SimulationMode() {
       JSON.stringify(simulation)
     );
 
-    setStarted(true);
+    navigate(mode === "ai" ? "/ai-simulation" : "/practice");
   };
 
   return (
@@ -345,13 +346,18 @@ export default function SimulationMode() {
             <div>
               <h3>Configuration saved successfully!</h3>
               <p>
-                This is a demo configuration. The live AI negotiation
-                engine will be connected in a later phase.
+                Jump directly into the dedicated {mode === "ai" ? "AI vs AI Simulation Studio" : "Human vs AI Practice Studio"}, or open the classic Arena.
               </p>
-              <button onClick={() => navigate("/arena")}>
-                Continue to Negotiation Arena
-                <ArrowRight size={17} />
-              </button>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button onClick={() => navigate(mode === "ai" ? "/ai-simulation" : "/practice")}>
+                  Open {mode === "ai" ? "AI vs AI Studio" : "Practice Mode"}
+                  <ArrowRight size={17} />
+                </button>
+                <button onClick={() => navigate("/arena")}>
+                  Classic Arena
+                  <ArrowRight size={17} />
+                </button>
+              </div>
             </div>
           </div>
         )}

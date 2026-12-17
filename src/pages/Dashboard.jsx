@@ -75,7 +75,7 @@ export default function Dashboard() {
 
         <button
           className="primary-button"
-          onClick={() => navigate("/simulation")}
+          onClick={() => navigate("/ai-simulation")}
         >
           <Plus size={18} /> New Simulation
         </button>
@@ -168,7 +168,7 @@ export default function Dashboard() {
 
           <button
             className="primary-button full-button"
-            onClick={() => navigate("/simulation")}
+            onClick={() => navigate("/practice")}
           >
             <Play size={16} /> Start Practice
           </button>
