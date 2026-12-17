@@ -13,6 +13,19 @@ export async function runNegotiation(payload) {
   return res.json();
 }
 
+export async function runPracticeTurn(payload) {
+  const res = await fetch(`${API_URL}/practice/turn`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Request failed (${res.status})`);
+  }
+  return res.json();
+}
+
 // "Risk-Averse" -> "risk-averse", "Aggressive" -> "aggressive"
 const toPersonality = (p) => String(p || "balanced").trim().toLowerCase();
 

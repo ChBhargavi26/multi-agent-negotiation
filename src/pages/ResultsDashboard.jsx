@@ -29,13 +29,12 @@ export default function ResultsDashboard() {
   const outcome = result?.outcome || "Demo report";
   const score = result?.score ?? 82;
   const rounds = result?.rounds ?? simulation?.rounds ?? 5;
-  const agreement = outcome === "Agreement reached";
   const totalTokens = result?.usage?.total?.total_tokens;
 
   const metrics = [
     { label: "Performance Score", value: `${score}/100`, icon: Target },
     { label: "Rounds Used", value: rounds, icon: RotateCcw },
-    { label: "Outcome", value: agreement ? "Agreement" : "Demo", icon: Trophy },
+    { label: "Outcome", value: outcome, icon: Trophy },
     { label: "Session Duration", value: "Demo", icon: Clock },
     {
       label: "Total Tokens",
@@ -53,7 +52,7 @@ export default function ResultsDashboard() {
           <p>Review your negotiation performance and learning progress.</p>
         </div>
         <span className="results-demo">
-          {result?.mode === "ai" ? "AI RUN · DEMO SCORE" : "DEMO REPORT"}
+          {result?.mode === "ai" ? "AI RUN · DEMO SCORE" : result?.mode === "human" ? "HUMAN VS AI · DEMO SCORE" : "DEMO REPORT"}
         </span>
       </header>
 
