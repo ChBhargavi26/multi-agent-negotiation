@@ -19,6 +19,7 @@ import math
 from typing import Any, Callable, Mapping, Sequence
 
 try:
+    from concession import ConcessionStrategy
     from llm_service import get_agent_reply_safe
     from prompts import (
         analyze_history,
@@ -30,6 +31,7 @@ try:
         normalize_personality,
     )
 except ImportError:  # pragma: no cover - fallback when imported as backend.agents
+    from backend.concession import ConcessionStrategy
     from backend.llm_service import get_agent_reply_safe
     from backend.prompts import (
         analyze_history,
@@ -43,13 +45,6 @@ except ImportError:  # pragma: no cover - fallback when imported as backend.agen
 
 
 VALID_ACTIONS = {"ACCEPT", "COUNTER", "REJECT"}
-
-_PERSONALITY_STEP_RATES: dict[str, float] = {
-    "aggressive": 0.15,
-    "balanced": 0.50,
-    "risk-averse": 0.30,
-    "collaborative": 0.35,
-}
 
 
 def _validate_positive_number(value: Any, field_name: str) -> float:
@@ -91,6 +86,15 @@ class BaseNegotiationAgent:
         self.private_info = private_info
         self.name = name or self.role.capitalize()
         self._llm_fn = llm_fn or get_agent_reply_safe
+        self._deadlock_context: dict[str, Any] | None = None
+
+    def set_deadlock_context(self, context: Mapping[str, Any] | None) -> None:
+        """Attach or clear orchestrator deadlock-resolution context for the next turn."""
+        self._deadlock_context = dict(context) if context is not None else None
+
+    def _is_progressive_counter(self, offer: float, own_offers: Sequence[float]) -> bool:
+        """Return True if offer strictly progresses beyond prior offers in this role's direction."""
+        raise NotImplementedError
 
     def build_prompt(self, history: Sequence[Mapping[str, Any]] | None) -> str:
         raise NotImplementedError
@@ -181,6 +185,22 @@ class BaseNegotiationAgent:
                 return None, (
                     f"LLM repeated previous offer {format_price(last_own_offer)} despite room to negotiate."
                 )
+            if self._deadlock_context is not None and last_own_offer is not None:
+                own_offers = analysis.get("own_offers", [])
+                if not self._is_progressive_counter(parsed_offer, own_offers):
+                    return None, (
+                        f"LLM counteroffer {format_price(parsed_offer)} did not progress during deadlock resolution."
+                    )
+                if (
+                    self._has_room_to_move(last_own_offer)
+                    and last_opponent_offer is not None
+                ):
+                    gap = abs(last_opponent_offer - last_own_offer)
+                    min_meaningful = max(gap * 0.02, 1.0)
+                    if abs(parsed_offer - last_own_offer) < min_meaningful and gap > 1.0:
+                        return None, (
+                            f"LLM counteroffer {format_price(parsed_offer)} made negligible progress during deadlock."
+                        )
             return {
                 "action": "COUNTER",
                 "offer": _normalize_number(parsed_offer),
@@ -266,6 +286,7 @@ class BuyerAgent(BaseNegotiationAgent):
             communication_style=self.communication_style,
             goals=self.goals,
             private_info=self.private_info,
+            deadlock_context=self._deadlock_context,
         )
 
     def _is_offer_within_limits(self, offer: float) -> bool:
@@ -285,89 +306,50 @@ class BuyerAgent(BaseNegotiationAgent):
             return True
         return last_own_offer < self.max_budget
 
+    def _is_progressive_counter(self, offer: float, own_offers: Sequence[float]) -> bool:
+        if not own_offers:
+            return True
+        return offer > max(own_offers)
+
     def _fallback_response(
         self,
         analysis: dict[str, Any],
         failure_reason: str,
     ) -> dict[str, Any]:
         last_opponent_offer = analysis["last_opponent_offer"]
-        last_own_offer = analysis["last_own_offer"]
-        step_rate = _PERSONALITY_STEP_RATES[self.personality]
+        own_offers = analysis.get("own_offers") or []
+        deadlock_active = self._deadlock_context is not None
+        last_own_offer = (
+            max(own_offers) if (deadlock_active and own_offers) else analysis["last_own_offer"]
+        )
+        target_compromise = (self._deadlock_context or {}).get("compromise_offer")
 
-        if last_opponent_offer is None:
-            anchor_factor = 0.95 if self.personality == "aggressive" else 1.0
-            opening = _normalize_number(min(self.max_budget, max(1.0, self.target_price * anchor_factor)))
-            return {
-                "action": "COUNTER",
-                "offer": opening,
-                "message": f"I would like to open with an offer of {format_price(opening)}.",
-                "reason": f"Fallback opening offer ({failure_reason})",
-            }
-
-        if last_opponent_offer <= self.target_price:
-            accepted = _normalize_number(last_opponent_offer)
-            return {
-                "action": "ACCEPT",
-                "offer": accepted,
-                "message": f"Your offer of {format_price(accepted)} meets my target. I accept.",
-                "reason": f"Fallback accepted offer within target ({failure_reason})",
-            }
-
-        anchor = last_own_offer if last_own_offer is not None else self.target_price
-        ceiling = min(self.max_budget, last_opponent_offer)
-
-        if anchor >= self.max_budget:
-            if last_opponent_offer <= self.max_budget:
-                accepted = _normalize_number(last_opponent_offer)
-                return {
-                    "action": "ACCEPT",
-                    "offer": accepted,
-                    "message": f"I can agree to {format_price(accepted)} within my budget.",
-                    "reason": f"Fallback accepted offer at budget limit ({failure_reason})",
-                }
-            return {
-                "action": "REJECT",
-                "offer": _normalize_number(last_opponent_offer),
-                "message": (
-                    f"I cannot exceed my maximum budget for {format_price(last_opponent_offer)}, "
-                    "so I must decline."
-                ),
-                "reason": f"Fallback rejected offer exceeding max_budget ({failure_reason})",
-            }
-
-        gap = ceiling - anchor
-        min_step = (self.max_budget - self.target_price) * 0.20
-        proposed = anchor + max(gap * step_rate, min_step, 1.0)
-        proposed = min(proposed, self.max_budget)
-
-        if last_opponent_offer <= self.max_budget and proposed >= last_opponent_offer:
-            accepted = _normalize_number(last_opponent_offer)
-            return {
-                "action": "ACCEPT",
-                "offer": accepted,
-                "message": f"That works within my budget. I accept {format_price(accepted)}.",
-                "reason": f"Fallback accepted reasonable seller offer ({failure_reason})",
-            }
-
-        if proposed >= last_opponent_offer:
-            proposed = max(anchor, last_opponent_offer - 1.0)
-            if proposed > self.max_budget or proposed <= anchor:
-                return {
-                    "action": "REJECT",
-                    "offer": _normalize_number(last_opponent_offer),
-                    "message": (
-                        f"Unfortunately, {format_price(last_opponent_offer)} remains above my "
-                        "maximum budget."
-                    ),
-                    "reason": f"Fallback rejected unattainable offer ({failure_reason})",
-                }
-
-        normalized_offer = _normalize_number(proposed)
+        move = ConcessionStrategy.suggest_buyer_move(
+            target_price=self.target_price,
+            max_budget=self.max_budget,
+            last_own_offer=last_own_offer,
+            last_opponent_offer=last_opponent_offer,
+            personality=self.personality,
+            deadlock_active=deadlock_active,
+            target_compromise=target_compromise,
+        )
+        action = move["action"]
+        offer = move["offer"]
+        if action == "ACCEPT":
+            message = f"That works within my budget. I accept {format_price(offer)}."
+        elif action == "REJECT":
+            message = (
+                f"I cannot exceed my maximum budget for {format_price(offer)}, so I must decline."
+            )
+        elif last_opponent_offer is None:
+            message = f"I would like to open with an offer of {format_price(offer)}."
+        else:
+            message = f"I can raise my offer to {format_price(offer)}."
         return {
-            "action": "COUNTER",
-            "offer": normalized_offer,
-            "message": f"I can raise my offer to {format_price(normalized_offer)}.",
-            "reason": f"Fallback bounded buyer counter ({failure_reason})",
+            "action": action,
+            "offer": offer,
+            "message": message,
+            "reason": f"Fallback {move['reason'].rstrip('.')} ({failure_reason})",
         }
 
 
@@ -412,6 +394,7 @@ class SellerAgent(BaseNegotiationAgent):
             communication_style=self.communication_style,
             goals=self.goals,
             private_info=self.private_info,
+            deadlock_context=self._deadlock_context,
         )
 
     def _is_offer_within_limits(self, offer: float) -> bool:
@@ -431,88 +414,50 @@ class SellerAgent(BaseNegotiationAgent):
             return True
         return last_own_offer > self.min_price
 
+    def _is_progressive_counter(self, offer: float, own_offers: Sequence[float]) -> bool:
+        if not own_offers:
+            return True
+        return offer < min(own_offers)
+
     def _fallback_response(
         self,
         analysis: dict[str, Any],
         failure_reason: str,
     ) -> dict[str, Any]:
         last_opponent_offer = analysis["last_opponent_offer"]
-        last_own_offer = analysis["last_own_offer"]
-        step_rate = _PERSONALITY_STEP_RATES[self.personality]
+        own_offers = analysis.get("own_offers") or []
+        deadlock_active = self._deadlock_context is not None
+        last_own_offer = (
+            min(own_offers) if (deadlock_active and own_offers) else analysis["last_own_offer"]
+        )
+        target_compromise = (self._deadlock_context or {}).get("compromise_offer")
 
-        if last_opponent_offer is None:
-            opening = _normalize_number(self.asking_price)
-            return {
-                "action": "COUNTER",
-                "offer": opening,
-                "message": f"My asking price is {format_price(opening)}.",
-                "reason": f"Fallback opening ask ({failure_reason})",
-            }
-
-        if last_opponent_offer >= self.asking_price:
-            accepted = _normalize_number(last_opponent_offer)
-            return {
-                "action": "ACCEPT",
-                "offer": accepted,
-                "message": f"Your offer of {format_price(accepted)} works well. I accept.",
-                "reason": f"Fallback accepted offer at or above asking price ({failure_reason})",
-            }
-
-        anchor = last_own_offer if last_own_offer is not None else self.asking_price
-        floor = max(self.min_price, last_opponent_offer)
-
-        if anchor <= self.min_price:
-            if last_opponent_offer >= self.min_price:
-                accepted = _normalize_number(last_opponent_offer)
-                return {
-                    "action": "ACCEPT",
-                    "offer": accepted,
-                    "message": f"I can accept your offer of {format_price(accepted)}.",
-                    "reason": f"Fallback accepted offer meeting minimum price ({failure_reason})",
-                }
-            return {
-                "action": "REJECT",
-                "offer": _normalize_number(last_opponent_offer),
-                "message": (
-                    f"I cannot go below my minimum price, so I must decline "
-                    f"{format_price(last_opponent_offer)}."
-                ),
-                "reason": f"Fallback rejected offer below min_price ({failure_reason})",
-            }
-
-        gap = anchor - floor
-        min_step = (self.asking_price - self.min_price) * 0.20
-        proposed = anchor - max(gap * step_rate, min_step, 1.0)
-        proposed = max(proposed, self.min_price)
-
-        if last_opponent_offer >= self.min_price and proposed <= last_opponent_offer:
-            accepted = _normalize_number(last_opponent_offer)
-            return {
-                "action": "ACCEPT",
-                "offer": accepted,
-                "message": f"We have a deal at {format_price(accepted)}.",
-                "reason": f"Fallback accepted buyer offer above minimum ({failure_reason})",
-            }
-
-        if proposed <= last_opponent_offer:
-            proposed = min(anchor, last_opponent_offer + 1.0)
-            if proposed < self.min_price or proposed >= anchor:
-                return {
-                    "action": "REJECT",
-                    "offer": _normalize_number(last_opponent_offer),
-                    "message": (
-                        f"I am unable to accept {format_price(last_opponent_offer)} as it is "
-                        "below my minimum acceptable price."
-                    ),
-                    "reason": f"Fallback rejected below-floor offer ({failure_reason})",
-                }
-
-        normalized_offer = _normalize_number(proposed)
+        move = ConcessionStrategy.suggest_seller_move(
+            asking_price=self.asking_price,
+            min_price=self.min_price,
+            last_own_offer=last_own_offer,
+            last_opponent_offer=last_opponent_offer,
+            personality=self.personality,
+            deadlock_active=deadlock_active,
+            target_compromise=target_compromise,
+        )
+        action = move["action"]
+        offer = move["offer"]
+        if action == "ACCEPT":
+            message = f"We have a deal at {format_price(offer)}."
+        elif action == "REJECT":
+            message = (
+                f"I cannot go below my minimum price, so I must decline {format_price(offer)}."
+            )
+        elif last_opponent_offer is None:
+            message = f"My asking price is {format_price(offer)}."
+        else:
+            message = f"I can adjust my price to {format_price(offer)}."
         return {
-            "action": "COUNTER",
-            "offer": normalized_offer,
-            "message": f"I can adjust my price to {format_price(normalized_offer)}.",
-            "reason": f"Fallback bounded seller counter ({failure_reason})",
+            "action": action,
+            "offer": offer,
+            "message": message,
+            "reason": f"Fallback {move['reason'].rstrip('.')} ({failure_reason})",
         }
 
 
