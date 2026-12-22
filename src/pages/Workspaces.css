@@ -250,7 +250,7 @@
 
 .ws-sidebar-main {
   display: grid;
-  grid-template-columns: 380px minmax(0, 1fr);
+  grid-template-columns: 440px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -831,8 +831,8 @@
 
 .ws-turn-editor-row {
   display: grid;
-  grid-template-columns: 74px 104px minmax(0, 1fr) 92px 36px;
-  gap: 8px;
+  grid-template-columns: 54px 92px minmax(92px, 1fr) 100px 36px;
+  gap: 6px;
   align-items: center;
 }
 
@@ -1032,4 +1032,352 @@
   .ws-role-cards {
     grid-template-columns: 1fr;
   }
+}
+
+/* Milestone 4 Outcome & Print Report Styles */
+.ws-sat-card {
+  background: #12172f;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-sat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ws-sat-track {
+  height: 10px;
+  border-radius: 999px;
+  background: #232a4f;
+  overflow: hidden;
+}
+
+.ws-sat-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #7c6cff, #2dd4a7);
+  transition: width 0.3s ease;
+}
+
+.ws-sat-fill.seller {
+  background: linear-gradient(90deg, #1ea785, #2dd4a7);
+}
+
+.ws-score-badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(124, 108, 255, 0.16);
+  border: 1px solid rgba(124, 108, 255, 0.42);
+}
+
+.ws-score-badge strong {
+  font-size: 26px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.ws-score-badge span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  #pactora-sidebar,
+  .app-shell .sidebar,
+  .app-shell .sidebar.sidebar-open,
+  .sidebar,
+  .sidebar-backdrop,
+  .topbar,
+  .pactora-header,
+  .no-print {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  html,
+  body,
+  .app-shell,
+  .app-shell .main-area,
+  .main-area,
+  .page-content,
+  .ws-page {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+    color: #111827 !important;
+  }
+
+  .ws-page {
+    gap: 12px !important;
+  }
+
+  .ws-header {
+    margin-bottom: 12px !important;
+  }
+
+  .ws-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    margin-bottom: 12px !important;
+  }
+
+  .ws-main-sidebar,
+  .ws-sidebar-main,
+  .ws-split-2 {
+    grid-template-columns: 1fr !important;
+    display: grid !important;
+    gap: 12px !important;
+  }
+
+  .ws-card,
+  .ws-kpi,
+  .ws-sat-card,
+  .ws-zopa-card {
+    background: #fff !important;
+    color: #111827 !important;
+    border: 1px solid #d0d5dd !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    margin-bottom: 12px !important;
+  }
+
+  .ws-title,
+  .ws-card-head h2,
+  .ws-card-head h3,
+  .ws-kpi-value,
+  .ws-score-badge strong,
+  .ws-table th,
+  .ws-table td,
+  .ws-zopa-values {
+    color: #111827 !important;
+  }
+
+  .ws-subtitle,
+  .ws-kpi-label,
+  .ws-kpi-sub,
+  .ws-card-head p,
+  .ws-zopa-label,
+  .ws-table caption,
+  .ws-score-badge span {
+    color: #4b5563 !important;
+  }
+
+  .ws-badge,
+  .ws-score-badge,
+  .ws-banner {
+    background: #f3f4f6 !important;
+    color: #111827 !important;
+    border-color: #d1d5db !important;
+  }
+
+  .ws-sat-track,
+  .ws-zopa-track,
+  .ws-sat-fill,
+  .ws-zopa-bar {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+/* Auth / Login Screen */
+.ws-auth-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.ws-auth-card {
+  width: 100%;
+  max-width: 430px;
+  background: rgba(23, 27, 51, 0.96);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+
+.ws-auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ws-auth-logo {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #7c6cff, #a18bff);
+  color: #fff;
+}
+
+.ws-auth-db-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: #10152b;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ws-auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ws-auth-divider::before,
+.ws-auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* Creative Price Tug-of-War Meter */
+.ws-tug-card {
+  background: linear-gradient(145deg, rgba(25, 31, 61, 0.96), rgba(18, 22, 46, 0.96));
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-tug-card.is-deadlocked {
+  border-color: rgba(255, 107, 129, 0.55);
+}
+
+.ws-tug-card.is-agreed {
+  border-color: rgba(45, 212, 167, 0.55);
+}
+
+.ws-tug-parties {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ws-tug-side {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.ws-tug-side strong {
+  display: block;
+  font-size: 17px;
+}
+
+.ws-tug-side span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ws-tug-track {
+  position: relative;
+  height: 14px;
+  border-radius: 999px;
+  background: #10152b;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.ws-tug-fill-buyer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, rgba(124, 108, 255, 0.35), #7c6cff);
+  border-radius: 999px 0 0 999px;
+  transition: width 0.35s ease;
+}
+
+.ws-tug-fill-seller {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #2dd4a7, rgba(45, 212, 167, 0.35));
+  border-radius: 0 999px 999px 0;
+  transition: width 0.35s ease;
+}
+
+.ws-tug-agreed-fill {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #7c6cff, #2dd4a7);
+}
+
+/* Creative Story Cards for Deadlock */
+.ws-story-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.ws-story-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: #11162c;
+  color: var(--text);
+  text-align: left;
+  transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
+}
+
+.ws-story-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--primary);
+}
+
+.ws-story-card[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: rgba(124, 108, 255, 0.16);
+}
+
+.ws-story-card strong {
+  font-size: 13px;
+}
+
+.ws-story-card span {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
 }

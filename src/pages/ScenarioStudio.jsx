@@ -12,12 +12,29 @@ import {
   CheckCircle2,
 } from "lucide-react";
 
+import { saveScenarioToDb } from "../api";
+
 const templates = [
   {
-    id: "salary",
-    title: "Salary Negotiation",
+    id: "vendor",
+    title: "Vendor Pricing Negotiation",
+    category: "Business",
+    icon: "🤝",
+    description: "Negotiate pricing, delivery schedules and contract terms.",
+    context:
+      "A business is negotiating a supply agreement with a vendor to obtain favourable pricing and reliable delivery.",
+    objectives: ["Reduce costs", "Ensure timely delivery", "Agree on contract terms"],
+    issues: ["Price", "Delivery schedule", "Payment terms", "Contract duration"],
+    constraints: "The vendor cannot reduce the price below its minimum acceptable margin.",
+    difficulty: "Intermediate",
+    Icon: Handshake,
+  },
+  {
+    id: "job",
+    title: "Job Offer Negotiation",
     category: "Career",
-    description: "Negotiate salary, benefits and joining conditions.",
+    icon: "💼",
+    description: "Practise negotiating compensation, benefits and joining terms.",
     context:
       "A candidate has received a job offer and wants to negotiate a better compensation package with the HR representative.",
     objectives: ["Increase salary", "Negotiate benefits", "Agree on joining date"],
@@ -27,28 +44,16 @@ const templates = [
     Icon: BriefcaseBusiness,
   },
   {
-    id: "vendor",
-    title: "Vendor Agreement",
-    category: "Business",
-    description: "Negotiate pricing, delivery and contract terms.",
-    context:
-      "A business is negotiating a supply agreement with a vendor to obtain favourable pricing and reliable delivery.",
-    objectives: ["Reduce costs", "Ensure timely delivery", "Agree on contract terms"],
-    issues: ["Price", "Delivery schedule", "Payment terms", "Contract duration"],
-    constraints: "The vendor cannot reduce the price below its minimum acceptable margin.",
-    difficulty: "Advanced",
-    Icon: Handshake,
-  },
-  {
-    id: "workplace",
-    title: "Workplace Conflict",
+    id: "budget",
+    title: "Project Budget Allocation",
     category: "Workplace",
-    description: "Resolve a disagreement through constructive discussion.",
+    icon: "📊",
+    description: "Balance scope, resources and budget constraints collaboratively.",
     context:
-      "Two colleagues disagree about project responsibilities and deadlines. They must reach a workable agreement.",
-    objectives: ["Resolve disagreement", "Clarify responsibilities", "Set deadlines"],
-    issues: ["Task ownership", "Deadlines", "Workload", "Communication"],
-    constraints: "Both participants must maintain a professional relationship.",
+      "Two leads must allocate project budget across engineering, timelines, and deliverables while staying within the overall cap.",
+    objectives: ["Stay under total budget", "Protect core deliverables", "Align on milestones"],
+    issues: ["Engineering budget", "Timeline", "Scope", "Contingency reserve"],
+    constraints: "Total project allocation cannot exceed the approved quarterly limit.",
     difficulty: "Beginner",
     Icon: Users,
   },
@@ -78,7 +83,7 @@ export default function ScenarioStudio() {
   };
 
   const loadTemplate = (template) => {
-    const { Icon: _icon, id: _id, ...data } = template;
+    const { Icon: _icon, id: _id, icon: _emoji, ...data } = template;
     setScenario(data);
     setSaved(false);
   };
@@ -119,6 +124,8 @@ export default function ScenarioStudio() {
       JSON.stringify([...existing, record])
     );
 
+    saveScenarioToDb(record).catch(() => {});
+
     setSaved(true);
   };
 
@@ -133,7 +140,7 @@ export default function ScenarioStudio() {
       JSON.stringify(scenario)
     );
 
-    navigate("/simulation");
+    navigate("/ai-simulation");
   };
 
   return (
@@ -161,13 +168,13 @@ export default function ScenarioStudio() {
         </div>
 
         <div className="template-grid">
-          {templates.map(({ id, title, category, description, difficulty }) => (
+          {templates.map(({ id, title, category, icon, description, difficulty }) => (
             <button
               className={`template-card ${scenario.title === title ? "selected" : ""}`}
               key={id}
               onClick={() => loadTemplate(templates.find((item) => item.id === id))}
             >
-              <div className="template-icon template-emoji-glyph" aria-hidden="true">{title.toLowerCase().includes("business") ? "💼" : title.toLowerCase().includes("team") ? "👥" : "🤝"}</div>
+              <div className="template-icon template-emoji-glyph" aria-hidden="true">{icon}</div>
               <span className="category">{category}</span>
               <h3>{title}</h3>
               <p>{description}</p>

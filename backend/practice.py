@@ -96,8 +96,12 @@ def _fallback_reply(req: PracticeRequest) -> dict:
             decision = "accept"
 
         elif human_offer <= limit:
-            offer = human_offer
-            decision = "accept"
+            if req.round_no >= req.max_rounds:
+                offer = human_offer
+                decision = "accept"
+            else:
+                offer = min(limit, round((target + human_offer) / 2))
+                decision = "counter"
 
         else:
             offer = limit
@@ -113,8 +117,12 @@ def _fallback_reply(req: PracticeRequest) -> dict:
             decision = "accept"
 
         elif human_offer >= limit:
-            offer = human_offer
-            decision = "accept"
+            if req.round_no >= req.max_rounds:
+                offer = human_offer
+                decision = "accept"
+            else:
+                offer = max(limit, round((target + human_offer) / 2))
+                decision = "counter"
 
         else:
             offer = limit
@@ -149,7 +157,7 @@ def _fallback_reason(error: LLMError) -> str:
     ):
         return (
             "Gemini returned 403 Permission Denied. "
-            "Check billing and API access."
+            "Check billing and API access; local rule-based fallback is active."
         )
 
     if any(
@@ -158,7 +166,8 @@ def _fallback_reason(error: LLMError) -> str:
     ):
         return (
             "Gemini rejected the API key. "
-            "Check that it is active and correctly configured."
+            "Check that it is active and correctly configured; "
+            "local rule-based fallback is active."
         )
 
     if any(
@@ -167,7 +176,7 @@ def _fallback_reason(error: LLMError) -> str:
     ):
         return (
             "Gemini quota or rate limit was reached. "
-            "Check your project's quota."
+            "Check your project's quota; local rule-based fallback is active."
         )
 
     return (
@@ -368,7 +377,7 @@ def practice_turn(req: PracticeRequest):
                 decision = "counter"
                 notes.append(
                     "Acceptance overridden because the human offer "
-                    "is outside the AI's acceptable limit."
+                    "is outside the AI's limit."
                 )
 
             else:

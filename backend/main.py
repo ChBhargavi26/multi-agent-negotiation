@@ -1,13 +1,15 @@
-﻿"""Member 5: FastAPI application for the Pactora negotiation platform."""
+"""Member 5: FastAPI application for the Pactora negotiation platform."""
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from agents import BuyerAgent, SellerAgent
+from auth import get_current_user_optional, router as auth_router
 from concession import DeadlockDetector, propose_deadlock_resolution
+from db import db
 from evaluator import RuleBasedEvaluator
 from orchestrator import NegotiationOrchestrator
 from practice import router as practice_router
@@ -15,6 +17,7 @@ from token_tracker import tracker
 
 app = FastAPI(title="Pactora Negotiation API")
 app.include_router(practice_router)
+app.include_router(auth_router)
 
 # Lets the Vite dev server (React) call this API from the browser.
 app.add_middleware(
@@ -65,6 +68,88 @@ class DeadlockCheckRequest(BaseModel):
 @app.get("/health")
 def health() -> Dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/status")
+def system_status() -> Dict[str, str]:
+    return {"status": "ok", "database": db.mode}
+
+
+@app.get("/history")
+def list_history(
+    limit: int = 25,
+    user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    uid = user["id"] if user else None
+    return {"items": db.list_items("negotiations", user_id=uid, limit=max(1, min(100, limit))), "database": db.mode}
+
+
+@app.post("/history")
+def save_history(
+    payload: Dict[str, Any],
+    user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    doc = dict(payload)
+    doc["user_id"] = user["id"] if user else None
+    saved = db.save_item("negotiations", doc)
+    return {"item": saved, "database": db.mode}
+
+
+@app.delete("/history/{run_id}")
+def delete_history(
+    run_id: str,
+    user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    uid = user["id"] if user else None
+    deleted = db.delete_item("negotiations", run_id, user_id=uid)
+    return {"deleted": deleted, "database": db.mode}
+
+
+@app.get("/user-agents")
+def list_user_agents(
+    user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    uid = user["id"] if user else None
+    return {"items": db.list_items("agents", user_id=uid, limit=50), "database": db.mode}
+
+
+@app.post("/user-agents")
+def save_user_agent(
+    payload: Dict[str, Any],
+    user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    doc = dict(payload)
+    doc["user_id"] = user["id"] if user else None
+    saved = db.save_item("agents", doc)
+    return {"item": saved, "database": db.mode}
+
+
+@app.delete("/user-agents/{agent_id}")
+def delete_user_agent(
+    agent_id: str,
+    user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    uid = user["id"] if user else None
+    return {"deleted": db.delete_item("agents", agent_id, user_id=uid), "database": db.mode}
+
+
+@app.get("/user-scenarios")
+def list_user_scenarios(
+    user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    uid = user["id"] if user else None
+    return {"items": db.list_items("scenarios", user_id=uid, limit=50), "database": db.mode}
+
+
+@app.post("/user-scenarios")
+def save_user_scenario(
+    payload: Dict[str, Any],
+    user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+) -> Dict[str, Any]:
+    doc = dict(payload)
+    doc["user_id"] = user["id"] if user else None
+    saved = db.save_item("scenarios", doc)
+    return {"item": saved, "database": db.mode}
 
 
 @app.post("/deadlock/check")

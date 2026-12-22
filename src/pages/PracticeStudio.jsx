@@ -23,10 +23,12 @@ import {
   runPracticeTurn,
 } from "../api";
 import OfferConvergenceChart from "../components/OfferConvergenceChart";
+import TugOfWarMeter from "../components/TugOfWarMeter";
 import {
   COMMUNICATION_STYLES,
   PERSONALITY_OPTIONS,
   buildRoundChartSeries,
+  computeSatisfactionScores,
   extractOfferFromText,
   formatBackendError,
   formatMoney,
@@ -283,6 +285,45 @@ export default function PracticeStudio() {
 
       const updated = [...withHuman, aiTurn];
 
+      const practiceProfiles = {
+        buyerProfile:
+          aiRole === "buyer"
+            ? { name: aiAgent.name, personality: aiPersonality, target: Number(aiGoal), max: Number(aiLimit) }
+            : { name: "You (Buyer)", personality: "Human", target: null, max: null },
+        sellerProfile:
+          aiRole === "seller"
+            ? { name: aiAgent.name, personality: aiPersonality, min: Number(aiLimit), asking: Number(aiGoal) }
+            : { name: "You (Seller)", personality: "Human", min: null, asking: null },
+      };
+
+      const savePracticeOutcome = ({ outcome, finalOfferValue, turnsList, deadlockFound = false, deadlockFixed = false }) => {
+        const analytics = computeSatisfactionScores({
+          outcome,
+          finalOffer: finalOfferValue,
+          rounds: round,
+          maxRounds: Number(maxRounds),
+          ...practiceProfiles,
+          conversation: turnsList,
+          deadlockDetected: deadlockFound,
+          deadlockResolved: deadlockFixed,
+        });
+        saveLatestResult({
+          scenario,
+          outcome,
+          score: analytics.overallScore,
+          rounds: round,
+          maxRounds: Number(maxRounds),
+          mode: "human",
+          completedAt: new Date().toISOString(),
+          finalOffer: finalOfferValue,
+          ...practiceProfiles,
+          conversation: turnsList,
+          deadlockDetected: deadlockFound,
+          deadlockResolved: deadlockFixed,
+          demo: false,
+        });
+      };
+
       if (reply.status === "AGREEMENT_REACHED" || action === "ACCEPT") {
         const agreedVal = reply.final_offer ?? aiOffer ?? currentOffer;
         const finalHistory = [
@@ -301,17 +342,7 @@ export default function PracticeStudio() {
         setHistory(finalHistory);
         setOffer(Number(agreedVal));
         setStatus("Agreement reached");
-        saveLatestResult({
-          scenario,
-          outcome: "Agreement reached",
-          score: 88,
-          rounds: round,
-          mode: "human",
-          completedAt: new Date().toISOString(),
-          finalOffer: Number(agreedVal),
-          conversation: finalHistory,
-          demo: false,
-        });
+        savePracticeOutcome({ outcome: "Agreement reached", finalOfferValue: Number(agreedVal), turnsList: finalHistory });
       } else if (reply.status === "REJECTED" || action === "REJECT") {
         const finalHistory = [
           ...updated,
@@ -327,17 +358,7 @@ export default function PracticeStudio() {
         ];
         setHistory(finalHistory);
         setStatus("Negotiation failed");
-        saveLatestResult({
-          scenario,
-          outcome: "Negotiation failed",
-          score: 45,
-          rounds: round,
-          mode: "human",
-          completedAt: new Date().toISOString(),
-          finalOffer: null,
-          conversation: finalHistory,
-          demo: false,
-        });
+        savePracticeOutcome({ outcome: "Negotiation failed", finalOfferValue: null, turnsList: finalHistory });
       } else if (round >= maxRounds) {
         const finalHistory = [
           ...updated,
@@ -354,17 +375,7 @@ export default function PracticeStudio() {
         setHistory(finalHistory);
         setStatus("Max rounds reached");
         await runDeadlockProbe(updated);
-        saveLatestResult({
-          scenario,
-          outcome: "Max rounds reached",
-          score: 60,
-          rounds: round,
-          mode: "human",
-          completedAt: new Date().toISOString(),
-          finalOffer: aiOffer ?? currentOffer,
-          conversation: finalHistory,
-          demo: false,
-        });
+        savePracticeOutcome({ outcome: "Max rounds reached", finalOfferValue: aiOffer ?? currentOffer, turnsList: finalHistory });
       } else {
         setHistory(updated);
         setRound((r) => Math.min(maxRounds, r + 1));
@@ -397,14 +408,36 @@ export default function PracticeStudio() {
     setHistory(complete);
     setOffer(agreedVal);
     setStatus("Agreement reached");
+    const buyerProfile =
+      aiRole === "buyer"
+        ? { name: aiAgent.name, personality: aiPersonality, target: Number(aiGoal), max: Number(aiLimit) }
+        : { name: "You (Buyer)", personality: "Human", target: null, max: null };
+    const sellerProfile =
+      aiRole === "seller"
+        ? { name: aiAgent.name, personality: aiPersonality, min: Number(aiLimit), asking: Number(aiGoal) }
+        : { name: "You (Seller)", personality: "Human", min: null, asking: null };
+    const analytics = computeSatisfactionScores({
+      outcome: "Agreement reached",
+      finalOffer: agreedVal,
+      rounds: round,
+      maxRounds: Number(maxRounds),
+      buyerProfile,
+      sellerProfile,
+      conversation: complete,
+      deadlockDetected: Boolean(deadlockInfo?.detected),
+      deadlockResolved: Boolean(deadlockInfo?.detected),
+    });
     saveLatestResult({
       scenario,
       outcome: "Agreement reached",
-      score: 86,
+      score: analytics.overallScore,
       rounds: round,
+      maxRounds: Number(maxRounds),
       mode: "human",
       completedAt: new Date().toISOString(),
       finalOffer: agreedVal,
+      buyerProfile,
+      sellerProfile,
       conversation: complete,
       deadlockDetected: Boolean(deadlockInfo?.detected),
       deadlockResolved: Boolean(deadlockInfo?.detected),
@@ -669,6 +702,15 @@ export default function PracticeStudio() {
               </button>
             </div>
           </div>
+
+          <TugOfWarMeter
+            buyerLabel={humanRole === "buyer" ? "You (Buyer)" : `Buyer · ${aiAgent.name}`}
+            sellerLabel={humanRole === "seller" ? "You (Seller)" : `Seller · ${aiAgent.name}`}
+            buyerOffer={humanRole === "buyer" ? (lastHumanOffer ?? offer) : lastAiOffer}
+            sellerOffer={humanRole === "seller" ? (lastHumanOffer ?? offer) : lastAiOffer}
+            agreedPrice={status === "Agreement reached" ? offer : null}
+            deadlocked={Boolean(deadlockInfo?.detected) && inProgress}
+          />
 
           {fallbackNote && (
             <div className="ws-banner info" role="status">

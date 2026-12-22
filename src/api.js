@@ -3,11 +3,36 @@ const API_URL =
   import.meta.env.VITE_API_URL ||
   (import.meta.env.DEV ? "/api" : "http://127.0.0.1:8000");
 
-async function postJson(path, payload) {
+const TOKEN_STORAGE_KEY = "pactora-auth-token";
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+async function requestJson(method, path, payload) {
+  const headers = { "Content-Type": "application/json" };
+  const token = getAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const res = await fetch(`${API_URL}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    method,
+    headers,
+    body: payload !== undefined ? JSON.stringify(payload) : undefined,
   });
 
   if (!res.ok) {
@@ -16,6 +41,65 @@ async function postJson(path, payload) {
   }
 
   return res.json();
+}
+
+function postJson(path, payload) {
+  return requestJson("POST", path, payload);
+}
+
+// System / DB Status
+export function getSystemStatus() {
+  return requestJson("GET", "/status");
+}
+
+// Auth API
+export function registerUser(payload) {
+  return postJson("/auth/register", payload);
+}
+
+export function loginUser(payload) {
+  return postJson("/auth/login", payload);
+}
+
+export function loginAsGuest() {
+  return postJson("/auth/guest", {});
+}
+
+export function fetchCurrentUser() {
+  return requestJson("GET", "/auth/me");
+}
+
+// Database History / Agents / Scenarios API
+export function fetchHistory(limit = 25) {
+  return requestJson("GET", `/history?limit=${limit}`);
+}
+
+export function saveHistoryToDb(payload) {
+  return postJson("/history", payload);
+}
+
+export function deleteHistoryFromDb(id) {
+  return requestJson("DELETE", `/history/${encodeURIComponent(id)}`);
+}
+
+export function fetchAgentsFromDb() {
+  return requestJson("GET", "/user-agents");
+}
+
+export function saveAgentToDb(payload) {
+  return postJson("/user-agents", payload);
+}
+
+export function deleteAgentFromDb(id) {
+  return requestJson("DELETE", `/user-agents/${encodeURIComponent(id)}`);
+}
+
+export function fetchScenariosFromDb() {
+  return requestJson("GET", "/user-scenarios");
+}
+
+export function saveScenarioToDb(payload) {
+  return postJson("/user-scenarios", payload);
 }
 
 // Negotiation API

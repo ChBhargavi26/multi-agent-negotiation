@@ -19,6 +19,10 @@ MAX_RETRIES = int(os.getenv("GEMINI_MAX_RETRIES", "3"))            # attempts pe
 RETRY_DELAY_SECONDS = float(os.getenv("GEMINI_RETRY_DELAY", "2"))   # doubles after each failure
 REQUEST_TIMEOUT_SECONDS = int(os.getenv("GEMINI_TIMEOUT", "30"))
 
+MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
+MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "pactora").strip() or "pactora"
+JWT_SECRET = os.getenv("JWT_SECRET", "pactora-dev-secret-change-in-production")
+
 VALID_DECISIONS = ("accept", "counter", "reject")
 
 
