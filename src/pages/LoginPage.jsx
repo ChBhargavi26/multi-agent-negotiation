@@ -62,7 +62,7 @@ export default function LoginPage() {
             {dbMode === "mongodb"
               ? "MongoDB Connected"
               : dbMode === "local_fallback"
-                ? "Local DB Mode (set MONGODB_URI for MongoDB)"
+                ? "Local DB Mode (MongoDB server not connected)"
                 : "Connecting to Backend…"}
           </span>
         </div>

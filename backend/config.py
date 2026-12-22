@@ -1,9 +1,10 @@
 """Settings for the Gemini connection. Values come from environment variables / the .env file."""
 import os
+from pathlib import Path
 
 try:  # python-dotenv is optional; it just loads the .env file
     from dotenv import load_dotenv
-    load_dotenv()
+    load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
 except ImportError:
     pass
 
