@@ -1,5 +1,6 @@
-﻿fastapi
+fastapi
 uvicorn[standard]
 python-dotenv
 google-genai
+pymongo
 pytest

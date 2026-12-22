@@ -18,12 +18,14 @@ import {
 } from "lucide-react";
 import { buildPayload, runNegotiation } from "../api";
 import OfferConvergenceChart from "../components/OfferConvergenceChart";
+import TugOfWarMeter from "../components/TugOfWarMeter";
 import ZopaBar from "../components/ZopaBar";
 import TokenUsage from "../TokenUsage";
 import {
   COMMUNICATION_STYLES,
   PERSONALITY_OPTIONS,
   buildRoundChartSeries,
+  computeSatisfactionScores,
   computeZopa,
   formatBackendError,
   formatMoney,
@@ -227,14 +229,41 @@ export default function AiSimulationStudio() {
       setVisibleCount(formattedTurns.length);
       setExpanded({});
 
+      const buyerProfile = {
+        name: buyer.name,
+        personality: buyer.personality,
+        target: Number(buyer.minimum),
+        max: Number(buyer.maximum),
+      };
+      const sellerProfile = {
+        name: seller.name,
+        personality: seller.personality,
+        min: Number(seller.minimum),
+        asking: Number(seller.maximum),
+      };
+      const analytics = computeSatisfactionScores({
+        outcome: uiStatus,
+        finalOffer: finalOffer == null ? null : Number(finalOffer),
+        rounds: roundsUsed,
+        maxRounds: Number(maxRounds),
+        buyerProfile,
+        sellerProfile,
+        conversation: formattedTurns,
+        deadlockDetected: structured.deadlock.detected,
+        deadlockResolved: structured.deadlock.resolved,
+      });
+
       saveLatestResult({
         scenario,
         outcome: uiStatus,
-        score: agreed ? (structured.deadlock.resolved ? 82 : 90) : result.status === "DEADLOCK_DETECTED" ? 35 : 48,
+        score: analytics.overallScore,
         rounds: roundsUsed,
+        maxRounds: Number(maxRounds),
         mode: "ai",
         completedAt: new Date().toISOString(),
         finalOffer: finalOffer == null ? null : Number(finalOffer),
+        buyerProfile,
+        sellerProfile,
         conversation: formattedTurns,
         usage: result.usage || null,
         terminationReason: result.termination_reason || null,
@@ -640,7 +669,19 @@ export default function AiSimulationStudio() {
           )}
 
           {runData && !running && (
-            <div className="ws-main-sidebar">
+            <>
+              <TugOfWarMeter
+                buyerLabel={`Buyer · ${buyer.name}`}
+                sellerLabel={`Seller · ${seller.name}`}
+                buyerOffer={runData.lastB}
+                sellerOffer={runData.lastS}
+                buyerFloor={buyer.minimum}
+                sellerCeiling={seller.maximum}
+                agreedPrice={runData.agreed ? runData.finalOffer : null}
+                deadlocked={runData.deadlock.detected && !runData.deadlock.resolved}
+              />
+
+              <div className="ws-main-sidebar">
               <section className="ws-card">
                 <div className="ws-card-head">
                   <div>
@@ -779,6 +820,7 @@ export default function AiSimulationStudio() {
                 </section>
               </aside>
             </div>
+            </>
           )}
         </div>
       )}

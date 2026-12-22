@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Zap,
 } from "lucide-react";
 import { checkDeadlock } from "../api";
 import OfferConvergenceChart from "../components/OfferConvergenceChart";
+import TugOfWarMeter from "../components/TugOfWarMeter";
 import ZopaBar from "../components/ZopaBar";
 import {
   PERSONALITY_OPTIONS,
@@ -24,8 +27,9 @@ import "./Workspaces.css";
 const PRESETS = [
   {
     id: "repeated_both",
-    label: "Repeated Standoff",
-    description: "Both sides repeat the same price.",
+    tag: "Repeated Offers",
+    label: "Stubborn Standoff",
+    description: "Both Buyer and Seller refuse to budge across consecutive rounds.",
     buyerTarget: 45000,
     buyerMaxBudget: 56000,
     sellerMinPrice: 50000,
@@ -43,8 +47,9 @@ const PRESETS = [
   },
   {
     id: "oscillation",
-    label: "Price Oscillation",
-    description: "Prices bounce back (A → B → A).",
+    tag: "Oscillation",
+    label: "Ping-Pong Loop",
+    description: "Offers bounce back and forth (₹42k → ₹46k → ₹42k) instead of converging.",
     buyerTarget: 42000,
     buyerMaxBudget: 55000,
     sellerMinPrice: 48000,
@@ -62,8 +67,9 @@ const PRESETS = [
   },
   {
     id: "stagnation",
-    label: "Tiny Concessions",
-    description: "Only ₹50 steps each round.",
+    tag: "Stagnation",
+    label: "Tiny ₹50 Steps",
+    description: "Both sides concede too slowly to close a ₹20,000 gap in time.",
     buyerTarget: 40000,
     buyerMaxBudget: 55000,
     sellerMinPrice: 48000,
@@ -81,8 +87,9 @@ const PRESETS = [
   },
   {
     id: "unresolvable",
-    label: "No Overlap",
-    description: "Buyer max < Seller min floor.",
+    tag: "No Overlap",
+    label: "Impossible Budget",
+    description: "Buyer max (₹44k) is lower than Seller minimum floor (₹52k).",
     buyerTarget: 38000,
     buyerMaxBudget: 44000,
     sellerMinPrice: 52000,
@@ -100,8 +107,9 @@ const PRESETS = [
   },
   {
     id: "healthy",
+    tag: "No Deadlock",
     label: "Healthy Deal",
-    description: "Steady progress toward agreement.",
+    description: "Meaningful concessions each round smoothly close the gap.",
     buyerTarget: 42000,
     buyerMaxBudget: 56000,
     sellerMinPrice: 48000,
@@ -149,12 +157,12 @@ function resolveInitialConfig() {
       return {
         activePresetId: "session",
         sourceLabel: `Latest Run · ${latest.scenario || "Negotiation"}`,
-        buyerTarget: 45000,
-        buyerMaxBudget: 65000,
-        sellerMinPrice: 50000,
-        sellerAsking: 80000,
-        buyerPersonality: "balanced",
-        sellerPersonality: "balanced",
+        buyerTarget: latest.buyerProfile?.target ?? 45000,
+        buyerMaxBudget: latest.buyerProfile?.max ?? 65000,
+        sellerMinPrice: latest.sellerProfile?.min ?? 50000,
+        sellerAsking: latest.sellerProfile?.asking ?? 80000,
+        buyerPersonality: (latest.buyerProfile?.personality || "balanced").toLowerCase(),
+        sellerPersonality: (latest.sellerProfile?.personality || "balanced").toLowerCase(),
         turns,
       };
     }
@@ -175,7 +183,7 @@ function resolveInitialConfig() {
 }
 
 export default function DeadlockLab() {
-  const initial = useMemo(resolveInitialConfig, []);
+  const initial = useMemo(() => resolveInitialConfig(), []);
 
   const [activePreset, setActivePreset] = useState(initial.activePresetId);
   const [sourceLabel, setSourceLabel] = useState(initial.sourceLabel);
@@ -186,6 +194,7 @@ export default function DeadlockLab() {
   const [buyerPersonality, setBuyerPersonality] = useState(initial.buyerPersonality);
   const [sellerPersonality, setSellerPersonality] = useState(initial.sellerPersonality);
   const [turns, setTurns] = useState(initial.turns);
+  const [showEditor, setShowEditor] = useState(false);
 
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -250,36 +259,9 @@ export default function DeadlockLab() {
       .catch((err) => setError(formatBackendError(err)));
   };
 
-  const addTurn = () => {
-    const last = turns[turns.length - 1];
-    const nextSpeaker = last?.speaker === "buyer" ? "seller" : "buyer";
-    const nextRound =
-      last?.speaker === "seller" ? (Number(last.round) || 1) + 1 : Number(last?.round) || 1;
-    const defaultOffer =
-      nextSpeaker === "buyer"
-        ? (report?.last_buyer_offer ?? buyerTarget)
-        : (report?.last_seller_offer ?? sellerAsking);
-
-    setTurns((prev) => [
-      ...prev,
-      {
-        round: nextRound,
-        speaker: nextSpeaker,
-        offer: Number(defaultOffer) || 50000,
-        action: "COUNTER",
-      },
-    ]);
-    setActivePreset("custom");
-  };
-
-  const updateTurn = (idx, field, val) => {
-    setTurns((prev) => prev.map((item, i) => (i === idx ? { ...item, [field]: val } : item)));
-    setActivePreset("custom");
-  };
-
-  const removeTurn = (idx) => {
-    setTurns((prev) => prev.filter((_, i) => i !== idx));
-    setActivePreset("custom");
+  const resetActivePreset = () => {
+    const found = PRESETS.find((p) => p.id === activePreset) || PRESETS[0];
+    selectPreset(found);
   };
 
   const applySuggestedResolution = () => {
@@ -307,8 +289,36 @@ export default function DeadlockLab() {
     if (appended.length === 0) return;
     const nextTurns = [...turns, ...appended];
     setTurns(nextTurns);
-    setActivePreset("custom");
     runAnalysis(nextTurns);
+  };
+
+  const addTurn = () => {
+    const last = turns[turns.length - 1];
+    const nextSpeaker = last?.speaker === "buyer" ? "seller" : "buyer";
+    const nextRound =
+      last?.speaker === "seller" ? (Number(last.round) || 1) + 1 : Number(last?.round) || 1;
+    const defaultOffer =
+      nextSpeaker === "buyer"
+        ? (report?.last_buyer_offer ?? buyerTarget)
+        : (report?.last_seller_offer ?? sellerAsking);
+
+    setTurns((prev) => [
+      ...prev,
+      {
+        round: nextRound,
+        speaker: nextSpeaker,
+        offer: Number(defaultOffer) || 50000,
+        action: "COUNTER",
+      },
+    ]);
+  };
+
+  const updateTurn = (idx, field, val) => {
+    setTurns((prev) => prev.map((item, i) => (i === idx ? { ...item, [field]: val } : item)));
+  };
+
+  const removeTurn = (idx) => {
+    setTurns((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const chartData = useMemo(
@@ -331,42 +341,37 @@ export default function DeadlockLab() {
     <div className="ws-page">
       <header className="ws-header">
         <div>
-          <span className="ws-kicker">DEADLOCK DETECTION</span>
-          <h1 className="ws-title">Deadlock Detection Lab</h1>
+          <span className="ws-kicker">DEADLOCK SIMULATOR</span>
+          <h1 className="ws-title">Deadlock Detection &amp; Recovery</h1>
           <p className="ws-subtitle">
-            Pick an example or edit offers on the left to see why a negotiation stalled and how to fix it.
+            Pick a negotiation standoff below to visualize why it stalled and test automated compromise resolution.
           </p>
         </div>
 
         <div className="ws-header-actions">
           <span className="ws-badge primary">{sourceLabel}</span>
-          <button
-            type="button"
-            className="ws-btn primary"
-            onClick={() => runAnalysis()}
-            disabled={loading || turns.length === 0}
-          >
-            <RefreshCw size={15} />
-            {loading ? "Checking…" : "Check Deadlock"}
+          <button type="button" className="ws-btn subtle" onClick={resetActivePreset}>
+            <RotateCcw size={14} /> Reset Story
           </button>
         </div>
       </header>
 
-      {/* Simple Examples */}
-      <section className="ws-card" aria-label="Example scenarios">
-        <div className="ws-preset-grid">
+      {/* 1. Visual Story Cards */}
+      <section className="ws-card" aria-label="Deadlock scenarios">
+        <div className="ws-story-grid">
           {PRESETS.map((preset) => (
             <button
               key={preset.id}
               type="button"
-              className="ws-preset-btn"
+              className="ws-story-card"
               aria-pressed={activePreset === preset.id}
               onClick={() => selectPreset(preset)}
             >
-              <div>{preset.label}</div>
-              <div style={{ fontSize: 11, fontWeight: 500, color: "var(--muted)", marginTop: 2 }}>
-                {preset.description}
-              </div>
+              <span className={`ws-badge ${preset.id === "healthy" ? "success" : preset.id === "unresolvable" ? "danger" : "warn"}`}>
+                {preset.tag}
+              </span>
+              <strong>{preset.label}</strong>
+              <span>{preset.description}</span>
             </button>
           ))}
         </div>
@@ -381,189 +386,221 @@ export default function DeadlockLab() {
         </div>
       )}
 
-      <div className="ws-sidebar-main">
-        {/* Left: Simple Turn Editor */}
-        <section className="ws-card ws-stack">
-          <div className="ws-card-head">
-            <div>
-              <h2>1. Round Offers</h2>
-              <p>Edit offers or add a new round</p>
+      {/* 2. Visual Tug-of-War & Diagnosis */}
+      {report && (
+        <TugOfWarMeter
+          buyerLabel="Buyer Offer"
+          sellerLabel="Seller Ask"
+          buyerOffer={report.last_buyer_offer}
+          sellerOffer={report.last_seller_offer}
+          buyerFloor={buyerTarget}
+          sellerCeiling={sellerAsking}
+          deadlocked={report.detected}
+        />
+      )}
+
+      {report && (
+        <div className="ws-split-2">
+          <section className="ws-card ws-stack">
+            <div className="ws-card-head" style={{ marginBottom: 0 }}>
+              <div>
+                <h2>
+                  {report.detected
+                    ? `Stall Detected: ${report.kind}`
+                    : "Healthy — No Deadlock"}
+                </h2>
+                <p>
+                  {report.detected
+                    ? report.reason
+                    : `Offers are moving closer. Current spread gap: ${formatMoney(report.current_gap)}.`}
+                </p>
+              </div>
+              {report.detected ? (
+                <AlertTriangle size={22} color="#ff9ba9" />
+              ) : (
+                <CheckCircle2 size={22} color="#6eddbb" />
+              )}
             </div>
-            <button type="button" className="ws-btn subtle" onClick={addTurn}>
-              <Plus size={14} /> Add Turn
-            </button>
-          </div>
 
-          <div className="ws-turn-editor-list" aria-label="Offer history">
-            {turns.map((turn, idx) => (
-              <div className="ws-turn-editor-row" key={idx}>
-                <input
-                  className="ws-input"
-                  type="number"
-                  min={1}
-                  aria-label={`Turn ${idx + 1} round`}
-                  value={turn.round}
-                  onChange={(e) => updateTurn(idx, "round", Number(e.target.value) || 1)}
-                />
-
-                <select
-                  className="ws-select"
-                  aria-label={`Turn ${idx + 1} speaker`}
-                  value={turn.speaker}
-                  onChange={(e) => updateTurn(idx, "speaker", e.target.value)}
-                >
-                  <option value="buyer">Buyer</option>
-                  <option value="seller">Seller</option>
-                </select>
-
-                <input
-                  className="ws-input"
-                  type="number"
-                  min={1}
-                  aria-label={`Turn ${idx + 1} offer`}
-                  value={turn.offer ?? ""}
-                  onChange={(e) => updateTurn(idx, "offer", e.target.value)}
-                />
-
-                <select
-                  className="ws-select ws-action-select"
-                  aria-label={`Turn ${idx + 1} action`}
-                  value={turn.action || "COUNTER"}
-                  onChange={(e) => updateTurn(idx, "action", e.target.value)}
-                >
-                  <option value="COUNTER">COUNTER</option>
-                  <option value="ACCEPT">ACCEPT</option>
-                  <option value="REJECT">REJECT</option>
-                </select>
-
-                <button
-                  type="button"
-                  className="ws-icon-btn"
-                  aria-label={`Remove turn ${idx + 1}`}
-                  onClick={() => removeTurn(idx)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            ))}
-          </div>
-
-          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
-            <h3 style={{ margin: "0 0 10px", fontSize: 13 }}>2. Buyer & Seller Price Limits</h3>
-            <div className="ws-form-grid">
-              <div className="ws-field">
-                <label className="ws-label" htmlFor="dl-bt">Buyer Target (₹)</label>
-                <input id="dl-bt" className="ws-input" type="number" value={buyerTarget} onChange={(e) => setBuyerTarget(e.target.value)} />
-              </div>
-              <div className="ws-field">
-                <label className="ws-label" htmlFor="dl-bm">Buyer Max (₹)</label>
-                <input id="dl-bm" className="ws-input" type="number" value={buyerMaxBudget} onChange={(e) => setBuyerMaxBudget(e.target.value)} />
-              </div>
-              <div className="ws-field">
-                <label className="ws-label" htmlFor="dl-sm">Seller Min (₹)</label>
-                <input id="dl-sm" className="ws-input" type="number" value={sellerMinPrice} onChange={(e) => setSellerMinPrice(e.target.value)} />
-              </div>
-              <div className="ws-field">
-                <label className="ws-label" htmlFor="dl-sa">Seller Ask (₹)</label>
-                <input id="dl-sa" className="ws-input" type="number" value={sellerAsking} onChange={(e) => setSellerAsking(e.target.value)} />
-              </div>
-              <div className="ws-field">
-                <label className="ws-label" htmlFor="dl-bp">Buyer Style</label>
-                <select id="dl-bp" className="ws-select" value={buyerPersonality} onChange={(e) => setBuyerPersonality(e.target.value)}>
-                  {PERSONALITY_OPTIONS.map((p) => (
-                    <option key={p} value={p.toLowerCase()}>{p}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="ws-field">
-                <label className="ws-label" htmlFor="dl-sp">Seller Style</label>
-                <select id="dl-sp" className="ws-select" value={sellerPersonality} onChange={(e) => setSellerPersonality(e.target.value)}>
-                  {PERSONALITY_OPTIONS.map((p) => (
-                    <option key={p} value={p.toLowerCase()}>{p}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="ws-btn primary"
-            onClick={() => runAnalysis()}
-            disabled={loading || turns.length === 0}
-          >
-            <RefreshCw size={15} /> Check Deadlock
-          </button>
-        </section>
-
-        {/* Right: Clear Result & Suggested Fix */}
-        <div className="ws-stack">
-          {report && (
-            <section className="ws-card ws-stack">
-              <div className="ws-card-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2>{report.detected ? `Deadlock Detected (${report.kind})` : "Healthy — No Deadlock"}</h2>
-                  <p>
-                    {report.detected
-                      ? report.reason
-                      : `Offers are moving smoothly. Current gap: ${formatMoney(report.current_gap)}.`}
-                  </p>
+            {report.resolution && (
+              <div className={`ws-banner ${report.resolution.resolvable ? "warn" : "danger"}`}>
+                <div className="ws-banner-body">
+                  <div>
+                    <strong>
+                      {report.resolution.resolvable ? "Mediator Compromise Ready" : "No Overlap Possible"}
+                    </strong>
+                    <div>{report.resolution.reason}</div>
+                    {report.resolution.resolvable && (
+                      <div style={{ marginTop: 6, fontWeight: 700 }}>
+                        {report.resolution.suggested_buyer_offer != null &&
+                          `Buyer → ${formatMoney(report.resolution.suggested_buyer_offer)}   `}
+                        {report.resolution.suggested_seller_offer != null &&
+                          `Seller → ${formatMoney(report.resolution.suggested_seller_offer)}`}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                {report.detected ? (
-                  <AlertTriangle size={22} color="#ff9ba9" />
-                ) : (
-                  <CheckCircle2 size={22} color="#6eddbb" />
+
+                {report.resolution.resolvable && (
+                  <button type="button" className="ws-btn success" onClick={applySuggestedResolution}>
+                    <Zap size={15} /> Break Deadlock
+                  </button>
                 )}
               </div>
+            )}
 
-              {report.resolution && (
-                <div className={`ws-banner ${report.resolution.resolvable ? "warn" : "danger"}`}>
-                  <div className="ws-banner-body">
-                    <div>
-                      <strong>{report.resolution.resolvable ? "Suggested Fix" : "Cannot Resolve"}</strong>
-                      <div>{report.resolution.reason}</div>
-                      {report.resolution.resolvable && (
-                        <div style={{ marginTop: 6, fontWeight: 700 }}>
-                          {report.resolution.suggested_buyer_offer != null &&
-                            `Buyer → ${formatMoney(report.resolution.suggested_buyer_offer)}   `}
-                          {report.resolution.suggested_seller_offer != null &&
-                            `Seller → ${formatMoney(report.resolution.suggested_seller_offer)}`}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {report.resolution.resolvable && (
-                    <button type="button" className="ws-btn success" onClick={applySuggestedResolution}>
-                      <Zap size={15} /> Apply Fix & Re-check
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <ZopaBar
-                buyerTarget={buyerTarget}
-                buyerMax={buyerMaxBudget}
-                sellerMin={sellerMinPrice}
-                sellerAsking={sellerAsking}
-                latestBuyerOffer={report.last_buyer_offer}
-                latestSellerOffer={report.last_seller_offer}
-                compromiseOffer={report.resolution?.compromise_offer}
-              />
-            </section>
-          )}
+            <ZopaBar
+              buyerTarget={buyerTarget}
+              buyerMax={buyerMaxBudget}
+              sellerMin={sellerMinPrice}
+              sellerAsking={sellerAsking}
+              latestBuyerOffer={report.last_buyer_offer}
+              latestSellerOffer={report.last_seller_offer}
+              compromiseOffer={report.resolution?.compromise_offer}
+            />
+          </section>
 
           <OfferConvergenceChart
             data={chartData}
             zopaLow={zopa.zopaLow}
             zopaHigh={zopa.zopaHigh}
-            compromiseOffer={report?.resolution?.compromise_offer ?? null}
-            deadlockRound={report?.detected ? report.round_number : null}
+            compromiseOffer={report.resolution?.compromise_offer ?? null}
+            deadlockRound={report.detected ? report.round_number : null}
             title="Offer Trajectory"
-            subtitle="Round-by-round Buyer vs Seller prices"
+            subtitle="See the stall point and compromise bridge"
           />
         </div>
-      </div>
+      )}
+
+      {/* 3. Optional Collapsible Turn & Bound Editor */}
+      <section className="ws-card">
+        <div className="ws-card-head" style={{ marginBottom: showEditor ? 14 : 0 }}>
+          <div>
+            <h3>Customize Turns &amp; Limits</h3>
+            <p>Optional: edit individual round offers or price bounds manually</p>
+          </div>
+          <button
+            type="button"
+            className="ws-btn subtle"
+            aria-expanded={showEditor}
+            onClick={() => setShowEditor((v) => !v)}
+          >
+            <ChevronDown
+              size={14}
+              style={{ transform: showEditor ? "rotate(180deg)" : "none", transition: "transform 0.15s ease" }}
+            />
+            {showEditor ? "Hide Editor" : "Customize Turns"}
+          </button>
+        </div>
+
+        {showEditor && (
+          <div className="ws-split-2">
+            <div className="ws-stack" style={{ gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: 13 }}>Round Offers</strong>
+                <button type="button" className="ws-btn subtle" onClick={addTurn}>
+                  <Plus size={14} /> Add Turn
+                </button>
+              </div>
+              <div className="ws-turn-editor-list">
+                {turns.map((turn, idx) => (
+                  <div className="ws-turn-editor-row" key={idx}>
+                    <input
+                      className="ws-input"
+                      type="number"
+                      min={1}
+                      aria-label={`Turn ${idx + 1} round`}
+                      value={turn.round}
+                      onChange={(e) => updateTurn(idx, "round", Number(e.target.value) || 1)}
+                    />
+                    <select
+                      className="ws-select"
+                      aria-label={`Turn ${idx + 1} speaker`}
+                      value={turn.speaker}
+                      onChange={(e) => updateTurn(idx, "speaker", e.target.value)}
+                    >
+                      <option value="buyer">Buyer</option>
+                      <option value="seller">Seller</option>
+                    </select>
+                    <input
+                      className="ws-input"
+                      type="number"
+                      min={1}
+                      aria-label={`Turn ${idx + 1} offer`}
+                      value={turn.offer ?? ""}
+                      onChange={(e) => updateTurn(idx, "offer", e.target.value)}
+                    />
+                    <select
+                      className="ws-select ws-action-select"
+                      aria-label={`Turn ${idx + 1} action`}
+                      value={turn.action || "COUNTER"}
+                      onChange={(e) => updateTurn(idx, "action", e.target.value)}
+                    >
+                      <option value="COUNTER">COUNTER</option>
+                      <option value="ACCEPT">ACCEPT</option>
+                      <option value="REJECT">REJECT</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="ws-icon-btn"
+                      aria-label={`Remove turn ${idx + 1}`}
+                      onClick={() => removeTurn(idx)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="ws-stack" style={{ gap: 10 }}>
+              <strong style={{ fontSize: 13 }}>Hard Limits &amp; Personalities</strong>
+              <div className="ws-form-grid">
+                <div className="ws-field">
+                  <label className="ws-label" htmlFor="dl-bt">Buyer Target (₹)</label>
+                  <input id="dl-bt" className="ws-input" type="number" value={buyerTarget} onChange={(e) => setBuyerTarget(e.target.value)} />
+                </div>
+                <div className="ws-field">
+                  <label className="ws-label" htmlFor="dl-bm">Buyer Max (₹)</label>
+                  <input id="dl-bm" className="ws-input" type="number" value={buyerMaxBudget} onChange={(e) => setBuyerMaxBudget(e.target.value)} />
+                </div>
+                <div className="ws-field">
+                  <label className="ws-label" htmlFor="dl-sm">Seller Min (₹)</label>
+                  <input id="dl-sm" className="ws-input" type="number" value={sellerMinPrice} onChange={(e) => setSellerMinPrice(e.target.value)} />
+                </div>
+                <div className="ws-field">
+                  <label className="ws-label" htmlFor="dl-sa">Seller Ask (₹)</label>
+                  <input id="dl-sa" className="ws-input" type="number" value={sellerAsking} onChange={(e) => setSellerAsking(e.target.value)} />
+                </div>
+                <div className="ws-field">
+                  <label className="ws-label" htmlFor="dl-bp">Buyer Style</label>
+                  <select id="dl-bp" className="ws-select" value={buyerPersonality} onChange={(e) => setBuyerPersonality(e.target.value)}>
+                    {PERSONALITY_OPTIONS.map((p) => (
+                      <option key={p} value={p.toLowerCase()}>{p}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="ws-field">
+                  <label className="ws-label" htmlFor="dl-sp">Seller Style</label>
+                  <select id="dl-sp" className="ws-select" value={sellerPersonality} onChange={(e) => setSellerPersonality(e.target.value)}>
+                    {PERSONALITY_OPTIONS.map((p) => (
+                      <option key={p} value={p.toLowerCase()}>{p}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ws-btn primary"
+                onClick={() => runAnalysis()}
+                disabled={loading || turns.length === 0}
+              >
+                <RefreshCw size={15} /> Re-check Deadlock
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

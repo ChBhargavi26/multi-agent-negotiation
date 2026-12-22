@@ -1,3 +1,5 @@
+import { getAuthToken, saveHistoryToDb } from "../api";
+
 export const DEFAULT_AGENTS = [
   {
     id: "f1",
@@ -160,7 +162,33 @@ export function loadLatestResult() {
 }
 
 export function saveLatestResult(payload) {
-  sessionStorage.setItem("negotiation-result", JSON.stringify(payload));
+  const enriched = {
+    id: payload.id || `run-${Date.now()}`,
+    ...payload,
+  };
+  sessionStorage.setItem("negotiation-result", JSON.stringify(enriched));
+  try {
+    const existing = JSON.parse(localStorage.getItem("negotiation-history") || "[]");
+    const list = Array.isArray(existing) ? existing : [];
+    const filtered = list.filter((item) => item?.id !== enriched.id);
+    localStorage.setItem("negotiation-history", JSON.stringify([enriched, ...filtered].slice(0, 15)));
+  } catch {
+    // Ignore localStorage quota/parse issues
+  }
+  if (!enriched.demo && getAuthToken()) {
+    saveHistoryToDb(enriched).catch(() => {
+      // Non-fatal if backend DB is unreachable
+    });
+  }
+}
+
+export function loadNegotiationHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("negotiation-history") || "[]");
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
 }
 
 export function saveDeadlockDraft(payload) {
@@ -292,4 +320,289 @@ export function buildRoundChartSeries(turns = []) {
   });
 
   return Array.from(byRound.values()).sort((a, b) => a.round - b.round);
+}
+
+/**
+ * Build a turn-by-turn concession timeline from a negotiation conversation.
+ */
+export function buildConcessionTimeline(conversation = []) {
+  let prevBuyer = null;
+  let prevSeller = null;
+  const events = [];
+
+  conversation.forEach((turn, index) => {
+    if (!turn || turn.type === "system") return;
+    const isBuyer = turn.type === "buyer";
+    const isSeller = turn.type === "seller";
+    if (!isBuyer && !isSeller) return;
+
+    const offer = turn.offer == null || turn.offer === "" ? null : Number(turn.offer);
+    const round = Number(turn.round) || Math.floor(events.length / 2) + 1;
+    let delta = null;
+    let concession = 0;
+
+    if (offer != null && Number.isFinite(offer)) {
+      if (isBuyer) {
+        if (prevBuyer != null) {
+          delta = offer - prevBuyer;
+          concession = Math.max(0, offer - prevBuyer);
+        }
+        prevBuyer = offer;
+      } else {
+        if (prevSeller != null) {
+          delta = offer - prevSeller;
+          concession = Math.max(0, prevSeller - offer);
+        }
+        prevSeller = offer;
+      }
+    }
+
+    const spreadAfter =
+      prevBuyer != null && prevSeller != null ? Math.max(0, prevSeller - prevBuyer) : null;
+
+    events.push({
+      index,
+      round,
+      side: isBuyer ? "buyer" : "seller",
+      speaker: turn.speaker || (isBuyer ? "Buyer" : "Seller"),
+      action: String(turn.action || "COUNTER").toUpperCase(),
+      offer,
+      delta,
+      concession,
+      spreadAfter,
+      text: turn.text || "",
+      reasoning: turn.reasoning || "",
+    });
+  });
+
+  return events;
+}
+
+/**
+ * Compute Milestone 4 per-agent objective satisfaction scores (0-100%) and concession totals.
+ */
+export function computeSatisfactionScores({
+  outcome = "",
+  finalOffer = null,
+  rounds = 1,
+  maxRounds = 6,
+  buyerProfile = null,
+  sellerProfile = null,
+  conversation = [],
+  deadlockDetected = false,
+  deadlockResolved = false,
+} = {}) {
+  const timeline = buildConcessionTimeline(conversation);
+  const agreed = outcome === "Agreement reached" || outcome === "AGREEMENT_REACHED";
+
+  const buyerOffers = timeline.filter((t) => t.side === "buyer" && t.offer != null).map((t) => t.offer);
+  const sellerOffers = timeline.filter((t) => t.side === "seller" && t.offer != null).map((t) => t.offer);
+
+  const buyerOpening = buyerOffers[0] ?? null;
+  const sellerOpening = sellerOffers[0] ?? null;
+  const buyerTotalConcession = timeline
+    .filter((t) => t.side === "buyer")
+    .reduce((sum, t) => sum + (t.concession || 0), 0);
+  const sellerTotalConcession = timeline
+    .filter((t) => t.side === "seller")
+    .reduce((sum, t) => sum + (t.concession || 0), 0);
+
+  const bt = buyerProfile?.target != null ? Number(buyerProfile.target) : buyerOpening;
+  const bm = buyerProfile?.max != null ? Number(buyerProfile.max) : null;
+  const sm = sellerProfile?.min != null ? Number(sellerProfile.min) : null;
+  const sa = sellerProfile?.asking != null ? Number(sellerProfile.asking) : sellerOpening;
+
+  let buyerScore = null;
+  let sellerScore = null;
+  let buyerSummary = "Objective bounds unavailable";
+  let sellerSummary = "Objective bounds unavailable";
+
+  const dealPrice = finalOffer != null ? Number(finalOffer) : null;
+
+  if (agreed && dealPrice != null) {
+    if (bt != null && bm != null && bm > bt) {
+      if (dealPrice <= bt) {
+        buyerScore = 100;
+      } else if (dealPrice <= bm) {
+        buyerScore = Math.round(100 - ((dealPrice - bt) / (bm - bt)) * 70);
+      } else {
+        buyerScore = 0;
+      }
+      const savedVsMax = bm - dealPrice;
+      buyerSummary =
+        savedVsMax >= 0
+          ? `Closed ${formatMoney(savedVsMax)} below max budget (${formatMoney(bm)})`
+          : `Exceeded max budget by ${formatMoney(Math.abs(savedVsMax))}`;
+    } else if (buyerOpening != null && sellerOpening != null && sellerOpening > buyerOpening) {
+      buyerScore = Math.max(25, Math.min(100, Math.round(100 - ((dealPrice - buyerOpening) / (sellerOpening - buyerOpening)) * 60)));
+      buyerSummary = `Settled at ${formatMoney(dealPrice)} from opening ${formatMoney(buyerOpening)}`;
+    } else {
+      buyerScore = 82;
+      buyerSummary = `Agreement reached at ${formatMoney(dealPrice)}`;
+    }
+
+    if (sm != null && sa != null && sa > sm) {
+      if (dealPrice >= sa) {
+        sellerScore = 100;
+      } else if (dealPrice >= sm) {
+        sellerScore = Math.round(30 + ((dealPrice - sm) / (sa - sm)) * 70);
+      } else {
+        sellerScore = 0;
+      }
+      const aboveFloor = dealPrice - sm;
+      sellerSummary =
+        aboveFloor >= 0
+          ? `Captured ${formatMoney(aboveFloor)} above minimum floor (${formatMoney(sm)})`
+          : `Below minimum floor by ${formatMoney(Math.abs(aboveFloor))}`;
+    } else if (buyerOpening != null && sellerOpening != null && sellerOpening > buyerOpening) {
+      sellerScore = Math.max(25, Math.min(100, Math.round(40 + ((dealPrice - buyerOpening) / (sellerOpening - buyerOpening)) * 60)));
+      sellerSummary = `Settled at ${formatMoney(dealPrice)} from asking ${formatMoney(sellerOpening)}`;
+    } else {
+      sellerScore = 82;
+      sellerSummary = `Agreement reached at ${formatMoney(dealPrice)}`;
+    }
+  } else {
+    // Non-agreement outcome: reflect closing progress vs initial spread
+    const lastB = buyerOffers[buyerOffers.length - 1] ?? null;
+    const lastS = sellerOffers[sellerOffers.length - 1] ?? null;
+    const initGap = buyerOpening != null && sellerOpening != null ? Math.max(1, sellerOpening - buyerOpening) : null;
+    const endGap = lastB != null && lastS != null ? Math.max(0, lastS - lastB) : null;
+    const convergencePct =
+      initGap != null && endGap != null ? Math.max(0, Math.min(100, Math.round(((initGap - endGap) / initGap) * 100))) : 0;
+
+    buyerScore = Math.min(40, Math.round(convergencePct * 0.4));
+    sellerScore = Math.min(40, Math.round(convergencePct * 0.4));
+    buyerSummary = `No agreement reached (${outcome || "ended"})`;
+    sellerSummary = `No agreement reached (${outcome || "ended"})`;
+  }
+
+  const speedBonus = agreed && maxRounds > 0 ? Math.max(0, Math.round(((maxRounds - rounds) / maxRounds) * 8)) : 0;
+  const deadlockPenalty = deadlockDetected && !deadlockResolved ? 10 : 0;
+  const avgSatisfaction =
+    buyerScore != null && sellerScore != null ? Math.round((buyerScore + sellerScore) / 2) : 50;
+  const overallScore = agreed
+    ? Math.max(30, Math.min(100, avgSatisfaction + speedBonus - deadlockPenalty))
+    : Math.max(15, Math.min(55, avgSatisfaction));
+
+  return {
+    agreed,
+    overallScore,
+    buyerScore: buyerScore ?? 0,
+    sellerScore: sellerScore ?? 0,
+    buyerSummary,
+    sellerSummary,
+    buyerTotalConcession,
+    sellerTotalConcession,
+    buyerOpening,
+    sellerOpening,
+    timeline,
+  };
+}
+
+export function buildTextTranscript(result, analytics) {
+  const lines = [
+    "================================================================",
+    "PACTORA — NEGOTIATION TRANSCRIPT & SUMMARY REPORT",
+    "================================================================",
+    `Scenario       : ${result?.scenario || "Negotiation"}`,
+    `Mode           : ${result?.mode === "ai" ? "AI vs AI" : "Human vs AI"}`,
+    `Outcome        : ${result?.outcome || "N/A"}`,
+    `Final Offer    : ${result?.finalOffer != null ? formatMoney(result.finalOffer) : "None"}`,
+    `Rounds Elapsed : ${result?.rounds ?? "—"}`,
+    `Completed At   : ${result?.completedAt || new Date().toISOString()}`,
+    "",
+    "--- PER-AGENT OBJECTIVE SATISFACTION ---",
+    `Overall Score  : ${analytics.overallScore}/100`,
+    `Buyer (${result?.buyerProfile?.name || "Buyer"}): ${analytics.buyerScore}% — ${analytics.buyerSummary}`,
+    `  Total Concessions: ${formatMoney(analytics.buyerTotalConcession)}`,
+    `Seller (${result?.sellerProfile?.name || "Seller"}): ${analytics.sellerScore}% — ${analytics.sellerSummary}`,
+    `  Total Concessions: ${formatMoney(analytics.sellerTotalConcession)}`,
+    "",
+    "--- DEADLOCK SUMMARY ---",
+    `Detected       : ${result?.deadlockDetected ? "Yes" : "No"}`,
+  ];
+
+  if (result?.deadlockDetected) {
+    lines.push(`Type / Round   : ${result.deadlockType || "unknown"} (Round ${result.deadlockRound ?? "—"})`);
+    lines.push(`Resolved       : ${result.deadlockResolved ? "Yes" : "No"} (${result.resolutionAttempts ?? 0} attempt(s))`);
+    if (result.deadlockReason) lines.push(`Reason         : ${result.deadlockReason}`);
+  }
+
+  lines.push("", "--- CONCESSION TIMELINE & TRANSCRIPT ---");
+  (result?.conversation || []).forEach((turn, idx) => {
+    const roundLabel = turn.round ? `[Round ${turn.round}]` : `[Event ${idx + 1}]`;
+    const actionLabel = turn.action ? ` (${turn.action})` : "";
+    const offerLabel = turn.offer != null ? ` | Offer: ${formatMoney(turn.offer)}` : "";
+    lines.push(`${roundLabel} ${turn.speaker}${actionLabel}${offerLabel}`);
+    lines.push(`  Message  : ${turn.text || ""}`);
+    if (turn.reasoning) {
+      lines.push(`  Reasoning: ${turn.reasoning}`);
+    }
+  });
+
+  if (result?.usage?.total?.total_tokens != null) {
+    lines.push(
+      "",
+      "--- TOKEN USAGE ---",
+      `Total Tokens   : ${Number(result.usage.total.total_tokens).toLocaleString("en-IN")} (${result.usage.total.calls ?? 0} Gemini call(s))`
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function buildMarkdownReport(result, analytics) {
+  const rows = analytics.timeline
+    .map(
+      (ev) =>
+        `| R${ev.round} | ${ev.speaker} | ${ev.action} | ${ev.offer != null ? formatMoney(ev.offer) : "—"} | ${
+          ev.delta != null && ev.delta !== 0
+            ? `${ev.delta > 0 ? "+" : "-"}${formatMoney(Math.abs(ev.delta))}`
+            : "—"
+        } | ${ev.spreadAfter != null ? formatMoney(ev.spreadAfter) : "—"} |`
+    )
+    .join("\n");
+
+  const transcriptBlocks = (result?.conversation || [])
+    .map((turn, idx) => {
+      const head = `**${turn.speaker}** (${turn.round ? `Round ${turn.round}` : `Event ${idx + 1}`}${
+        turn.action ? ` · ${turn.action}` : ""
+      }${turn.offer != null ? ` · ${formatMoney(turn.offer)}` : ""})`;
+      const reason = turn.reasoning ? `\n> *Reasoning:* ${turn.reasoning}` : "";
+      return `${head}\n${turn.text || ""}${reason}`;
+    })
+    .join("\n\n");
+
+  return `# Pactora Negotiation Outcome Report
+
+- **Scenario:** ${result?.scenario || "Negotiation"}
+- **Mode:** ${result?.mode === "ai" ? "AI vs AI" : "Human vs AI"}
+- **Outcome:** ${result?.outcome || "N/A"}
+- **Final Agreement Price:** ${result?.finalOffer != null ? formatMoney(result.finalOffer) : "No deal"}
+- **Rounds Elapsed:** ${result?.rounds ?? "—"}
+- **Completed At:** ${result?.completedAt || new Date().toISOString()}
+
+## Per-Agent Objective Satisfaction
+
+| Party | Satisfaction Score | Total Concessions | Assessment |
+|---|---:|---:|---|
+| Buyer (${result?.buyerProfile?.name || "Buyer"}) | **${analytics.buyerScore}%** | ${formatMoney(analytics.buyerTotalConcession)} | ${analytics.buyerSummary} |
+| Seller (${result?.sellerProfile?.name || "Seller"}) | **${analytics.sellerScore}%** | ${formatMoney(analytics.sellerTotalConcession)} | ${analytics.sellerSummary} |
+| **Overall Deal Score** | **${analytics.overallScore}/100** | — | ${result?.terminationReason || result?.outcome || "Completed"} |
+
+## Concession Timeline
+
+| Round | Speaker | Action | Offer | Change | Spread Gap |
+|---|---|---|---:|---:|---:|
+${rows || "| — | No offer turns logged | — | — | — | — |"}
+
+## Deadlock Summary
+
+- **Deadlock Detected:** ${result?.deadlockDetected ? `Yes (${result.deadlockType || "stalled"} at Round ${result.deadlockRound ?? "—"})` : "No"}
+- **Resolution Status:** ${result?.deadlockDetected ? (result.deadlockResolved ? "Resolved" : "Unresolved") : "Not required"}
+
+## Full Transcript
+
+${transcriptBlocks}
+`;
 }
