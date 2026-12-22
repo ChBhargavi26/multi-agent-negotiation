@@ -1,57 +1,67 @@
 # Multi-Agent Negotiation Training and Simulation Platform (Pactora)
 
-Pactora is a negotiation training simulator. A Buyer agent and a Seller agent, each powered by Google Gemini, negotiate with each other under their own goals, price limits and personality. The user configures the scenario and agents in a React interface and watches the negotiation play out turn by turn.
+Pactora is an AI-powered negotiation simulator and training workspace. Autonomous Buyer and Seller agents powered by Google Gemini negotiate under configurable goals, hard price limits, communication styles, and personalities, while users can also practise live against an AI opponent, inspect/break deadlocks visually, and export structured outcome reports.
 
 ## Features
 
-- **Three scenario templates:** vendor pricing, job offer and project budget.
-- **Configurable agents:** each agent has a role, goal, minimum and maximum value, communication style and a personality (aggressive, collaborative or risk-averse).
-- **AI vs AI negotiation:** an orchestrator controls turn order, keeps the conversation history, tracks rounds and ends the negotiation on agreement, rejection or the round limit.
-- **Rule-based evaluation:** each reply is checked against the agent's limits, so an agent cannot accept a deal outside its range. Concession logic controls how fast each personality gives ground.
-- **Reliable Gemini connection:** retries on errors such as 503, a fallback model, JSON parsing and reply validation.
-- **Token tracker:** counts Gemini tokens per call, per turn and per run.
-- **Negotiation Arena:** shows the Buyer and Seller conversation, round progress and the final outcome.
+- **Authentication & Guest Mode:** Sign up / sign in with salted `scrypt` password hashing and JWT tokens, or use **Continue as Guest (Instant Demo)**.
+- **MongoDB + Automatic Local Fallback:** Stores users, saved runs, custom agents, and scenarios in MongoDB (`MONGODB_URI`) with seamless fallback to `backend/data/local_db.json` when MongoDB is not connected.
+- **Three Built-In Scenarios:** *Vendor Pricing Negotiation*, *Job Offer Negotiation*, and *Project Budget Allocation*, plus custom scenario creation in **Scenario Studio**.
+- **Configurable Agents:** Configure Buyer and Seller targets, hard limits, communication styles, and personalities (*Aggressive*, *Collaborative*, *Risk-Averse*, *Balanced*) in **Agent Configuration**.
+- **AI vs AI Studio (`/ai-simulation`):** Step-by-step setup with ZOPA feasibility preview, live Price Tug-of-War meter, round-by-round replay, offer convergence chart, and Gemini token usage tracking.
+- **Practice Mode (`/practice`):** Play as **Buyer** or **Seller** against a Gemini-powered AI (or offline rule-based practice bot) with automatic offer extraction as you type in chat and live deadlock warnings.
+- **Deadlock Lab (`/deadlock`):** Visual story cards (*Stubborn Standoff*, *Ping-Pong Loop*, *Tiny Concessions*, *Impossible Budget*, *Healthy Deal*), ZOPA analysis, and 1-click **Break Deadlock** compromise proposals.
+- **Outcome Report (`/results`):** Final agreement terms, per-agent objective satisfaction scores, concession timeline, and downloadable `.md` summary reports, `.txt` transcripts, `.json` exports, and print-ready PDF output.
 
-## Tech stack
+## Tech Stack
 
 | Layer | Technology |
 |---|---|
-| Frontend | React, Vite |
+| Frontend | React, Vite, Recharts, Lucide Icons |
 | Backend | Python, FastAPI, Uvicorn |
+| Database | MongoDB (`pymongo`) with local JSON fallback |
+| Auth | `scrypt` password hashing + HS256 JWT |
 | LLM | Google Gemini (`google-genai`) |
-| Tests | pytest and the test scripts in `backend/` |
+| Tests | `pytest`, `oxlint`, `vite build` |
 
-## Project structure
+## Project Structure
 
 ```
 .
-├── src/                    React frontend (pages, components, data)
-├── public/
-├── index.html
-├── package.json
-└── backend/
-    ├── main.py             FastAPI app and /negotiate/run endpoint
-    ├── orchestrator.py     Turn order, history, rounds, termination
-    ├── agents.py           Buyer and Seller agents
-    ├── prompts.py          Prompt templates and personality profiles
-    ├── evaluator.py        ACCEPT / COUNTER / REJECT checks
-    ├── concession.py       Concession strategies
-    ├── llm_service.py      Gemini connection, retries, validation
-    ├── config.py           Settings read from .env
-    ├── token_tracker.py    Token usage tracking
-    ├── tests/              Unit tests
-    ├── test_llm.py         Offline and live Gemini tests
-    ├── requirements.txt
-    └── .env.example
+├── src/
+│   ├── components/         Header, Sidebar, TugOfWarMeter, ZopaBar, OfferConvergenceChart
+│   ├── context/            AuthContext (JWT + Guest session)
+│   ├── pages/              LoginPage, Dashboard, ScenarioStudio, AgentConfiguration,
+│   │                       AiSimulationStudio, PracticeStudio, DeadlockLab, ResultsDashboard
+│   ├── utils/              negotiationHelpers (ZOPA, satisfaction scoring, report formatters)
+│   └── api.js              API client (/api proxy in dev)
+├── backend/
+│   ├── main.py             FastAPI app (/health, /status, /negotiate/run, /deadlock/check, /history)
+│   ├── auth.py             JWT & scrypt auth (/auth/register, /auth/login, /auth/guest, /auth/me)
+│   ├── db.py               MongoDB + LocalJsonStore persistence layer
+│   ├── orchestrator.py     Turn order, history, rounds, deadlock intervention
+│   ├── agents.py           Buyer and Seller agents
+│   ├── prompts.py          Prompt templates and personality profiles
+│   ├── evaluator.py        ACCEPT / COUNTER / REJECT checks
+│   ├── concession.py       Concession strategies, DeadlockDetector, resolution proposals
+│   ├── practice.py         Human vs AI Practice Mode (/practice/turn)
+│   ├── llm_service.py      Gemini connection, retries, JSON parsing
+│   ├── config.py           Settings loaded from backend/.env
+│   ├── token_tracker.py    Token usage tracking
+│   ├── tests/              Unit, API, Auth/DB, Deadlock, and Milestone 4 E2E tests
+│   ├── requirements.txt
+│   └── .env.example
+└── vite.config.js          Vite dev server with /api -> 127.0.0.1:8000 proxy
 ```
 
-## Getting started
+## Getting Started
 
 ### Prerequisites
 
 - Python 3.10 or newer
 - Node.js 18 or newer
-- A Google Gemini API key from Google AI Studio
+- A Google Gemini API key from Google AI Studio (optional if using Practice Mode's offline bot or Deadlock Lab)
+- Optional: MongoDB Atlas URI or local MongoDB (falls back to `backend/data/local_db.json` automatically if omitted)
 
 ### 1. Clone the repository
 
@@ -64,19 +74,24 @@ cd multi-agent-negotiation
 
 ```bash
 cd backend
-python -m pip install -r requirements.txt
-copy .env.example .env        # on macOS/Linux: cp .env.example .env
+python -m venv venv
+venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
+pip install -r requirements.txt
+copy .env.example .env         # macOS/Linux: cp .env.example .env
 ```
 
-Open `backend/.env` and fill in your values, with no quotes and no `#` at the start of the lines:
+Open `backend/.env` and configure your keys (with no quotes):
 
-```
+```env
 GEMINI_API_KEY=your_key_here
 GEMINI_MODEL=gemini-3.8-flash
 GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
+MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
+MONGODB_DB_NAME=pactora
+JWT_SECRET=change_this_to_a_long_random_secret
 ```
 
-Never commit `.env`. It is listed in `.gitignore`. Model names change over time, so if you get a 404, check the current names in Google AI Studio.
+Never commit `.env`. It is listed in `.gitignore`.
 
 Start the API:
 
@@ -84,7 +99,7 @@ Start the API:
 python -m uvicorn main:app --reload --port 8000
 ```
 
-Open http://127.0.0.1:8000/docs to try the API.
+Open http://127.0.0.1:8000/docs to view the interactive API documentation.
 
 ### 3. Set up the frontend
 
@@ -95,56 +110,44 @@ npm install
 npm run dev
 ```
 
-Open the address Vite prints, usually http://localhost:5173. The backend allows requests from that address.
+Open the URL Vite prints (typically http://localhost:5173). Vite automatically proxies `/api/*` requests to `http://127.0.0.1:8000`.
 
-## Using the app
+## Using the App
 
-1. Open **Agent Configuration** and review the agents. Each agent has a minimum and maximum value.
-2. Open the **Negotiation Arena**.
-3. In the **AI vs AI (Gemini)** card, choose a Buyer and a Seller, then click **Run AI Negotiation**.
-4. A run makes several Gemini calls, so it can take up to a minute. The conversation, final offer and status then appear.
+1. **Sign In:** Create an account, sign in, or click **Continue as Guest (Instant Demo)**.
+2. **Scenario Studio & Agent Configuration:** Review or create scenarios and customize Buyer/Seller bounds and personalities.
+3. **AI vs AI Studio (`/ai-simulation`):** Pick a preset or custom Buyer/Seller bounds, check the ZOPA feasibility bar, and click **Start Simulation** to watch autonomous rounds, the Price Tug-of-War, and token usage.
+4. **Practice Mode (`/practice`):** Choose to play as **Buyer** or **Seller**, type offers naturally in chat (prices update the offer field automatically), or toggle the offline rule-based practice bot.
+5. **Deadlock Lab (`/deadlock`):** Select a standoff story card (e.g., *Stubborn Standoff*, *Ping-Pong Loop*) or import your last run, and click **Break Deadlock** to test automated resolution.
+6. **Outcome Report (`/results`):** View final agreement terms, per-agent objective satisfaction scores, the concession timeline, and download `.md`, `.txt`, `.json`, or Print/PDF reports.
 
-For an agreement to be possible, the Buyer's and Seller's ranges must overlap. The Buyer's minimum is its target price and its maximum is its budget. The Seller's maximum is its asking price and its minimum is its price floor.
-
-## API
+## API Overview
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/health` | Health check |
-| POST | `/negotiate/run` | Run a full Buyer vs Seller negotiation |
-
-Example request body for `POST /negotiate/run`:
-
-```json
-{
-  "scenario": "Laptop negotiation: buyer targets 40000-45000; seller asks 60000, minimum 40000.",
-  "buyer": { "target_price": 40000, "max_budget": 45000, "personality": "aggressive" },
-  "seller": { "asking_price": 60000, "min_price": 40000, "personality": "collaborative" },
-  "max_rounds": 5
-}
-```
-
-The response contains the final `status` (for example `AGREEMENT_REACHED`), the `history` of turns with each speaker's offer, message and action, the `final_offer` and the `termination_reason`.
+| GET | `/health` | Basic health check |
+| GET | `/status` | Backend status and active DB (`mongodb` or `local_fallback`) |
+| POST | `/auth/register`, `/auth/login`, `/auth/guest` | Authentication endpoints |
+| GET | `/auth/me` | Current authenticated user |
+| POST | `/negotiate/run` | Run a full AI vs AI Buyer vs Seller negotiation |
+| POST | `/practice/turn` | Execute one Human vs AI Practice Mode turn |
+| POST | `/deadlock/check` | Inspect turn history for deadlock & propose resolution |
+| GET / POST / DELETE | `/history`, `/user-agents`, `/user-scenarios` | Persist and retrieve user records |
 
 ## Testing
 
-From the `backend` folder:
+From the project root:
 
 ```bash
-python test_llm.py          # offline tests, no key needed
-python test_llm.py live     # one real Gemini call, needs a valid key
-python -m pytest            # unit tests
+# Backend unit, API, Auth/DB, Deadlock, and Milestone 4 E2E tests
+backend\venv\Scripts\python.exe -m pytest backend\tests -v
+
+# Frontend lint & production build
+npm run lint
+npm run build
 ```
 
-A `503 UNAVAILABLE` from Gemini means Google's servers are busy. Wait a few minutes and try again once.
+## Security Notes
 
-## Current status
-
-- The AI vs AI negotiation runs through the FastAPI backend and the Negotiation Arena.
-- The Human vs AI chat in the arena is still simulated locally and does not use Gemini.
-- The score shown on the results pages is a placeholder, not a real evaluation score.
-
-## Security notes
-
-- The Gemini key lives only in `backend/.env` and is never sent to the browser.
-- Each developer uses their own key. Do not share keys or paste them into chats or screenshots.
+- `GEMINI_API_KEY`, `MONGODB_URI`, and `JWT_SECRET` live only in `backend/.env` and are never exposed to the browser or committed to Git.
+- Never share `.env` files or paste secret keys into screenshots or chats.
