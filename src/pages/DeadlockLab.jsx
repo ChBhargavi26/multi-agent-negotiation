@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   Plus,
@@ -15,12 +17,16 @@ import TugOfWarMeter from "../components/TugOfWarMeter";
 import ZopaBar from "../components/ZopaBar";
 import {
   PERSONALITY_OPTIONS,
+  applyDeadlockResolutionToStoredResult,
   buildRoundChartSeries,
   computeZopa,
   formatBackendError,
   formatMoney,
   loadDeadlockDraft,
   loadLatestResult,
+  loadPracticeDraft,
+  saveDeadlockDraft,
+  savePracticeDraft,
 } from "../utils/negotiationHelpers";
 import "./Workspaces.css";
 
@@ -133,6 +139,9 @@ function resolveInitialConfig() {
     return {
       activePresetId: "session",
       sourceLabel: draft.sourceLabel || "Imported Session",
+      sourceType: draft.sourceType || null,
+      sourceResultId: draft.sourceResultId || null,
+      returnTo: draft.returnTo || null,
       buyerTarget: draft.buyerTarget ?? 45000,
       buyerMaxBudget: draft.buyerMaxBudget ?? 56000,
       sellerMinPrice: draft.sellerMinPrice ?? 50000,
@@ -157,6 +166,9 @@ function resolveInitialConfig() {
       return {
         activePresetId: "session",
         sourceLabel: `Latest Run · ${latest.scenario || "Negotiation"}`,
+        sourceType: "results",
+        sourceResultId: latest.id || null,
+        returnTo: "/results",
         buyerTarget: latest.buyerProfile?.target ?? 45000,
         buyerMaxBudget: latest.buyerProfile?.max ?? 65000,
         sellerMinPrice: latest.sellerProfile?.min ?? 50000,
@@ -172,6 +184,9 @@ function resolveInitialConfig() {
   return {
     activePresetId: p.id,
     sourceLabel: p.label,
+    sourceType: null,
+    sourceResultId: null,
+    returnTo: null,
     buyerTarget: p.buyerTarget,
     buyerMaxBudget: p.buyerMaxBudget,
     sellerMinPrice: p.sellerMinPrice,
@@ -183,10 +198,14 @@ function resolveInitialConfig() {
 }
 
 export default function DeadlockLab() {
+  const navigate = useNavigate();
   const initial = useMemo(() => resolveInitialConfig(), []);
 
   const [activePreset, setActivePreset] = useState(initial.activePresetId);
   const [sourceLabel, setSourceLabel] = useState(initial.sourceLabel);
+  const [sourceType, setSourceType] = useState(initial.sourceType);
+  const [sourceResultId, setSourceResultId] = useState(initial.sourceResultId);
+  const [returnTo, setReturnTo] = useState(initial.returnTo);
   const [buyerTarget, setBuyerTarget] = useState(initial.buyerTarget);
   const [buyerMaxBudget, setBuyerMaxBudget] = useState(initial.buyerMaxBudget);
   const [sellerMinPrice, setSellerMinPrice] = useState(initial.sellerMinPrice);
@@ -199,6 +218,7 @@ export default function DeadlockLab() {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [syncNotice, setSyncNotice] = useState("");
 
   const runAnalysis = useCallback(async (overrideTurns) => {
     const targetTurns = overrideTurns || turns;
@@ -221,8 +241,10 @@ export default function DeadlockLab() {
         seller_personality: String(sellerPersonality || "balanced").toLowerCase(),
       });
       setReport(data);
+      return data;
     } catch (err) {
       setError(formatBackendError(err));
+      return null;
     } finally {
       setLoading(false);
     }
@@ -236,6 +258,10 @@ export default function DeadlockLab() {
   const selectPreset = (preset) => {
     setActivePreset(preset.id);
     setSourceLabel(preset.label);
+    setSourceType(null);
+    setSourceResultId(null);
+    setReturnTo(null);
+    setSyncNotice("");
     setBuyerTarget(preset.buyerTarget);
     setBuyerMaxBudget(preset.buyerMaxBudget);
     setSellerMinPrice(preset.sellerMinPrice);
@@ -264,7 +290,101 @@ export default function DeadlockLab() {
     selectPreset(found);
   };
 
-  const applySuggestedResolution = () => {
+  const syncResolutionBack = (nextTurns, res, nextReport) => {
+    const updatedDraft = {
+      sourceLabel,
+      sourceType,
+      sourceResultId,
+      returnTo,
+      buyerTarget: Number(buyerTarget),
+      buyerMaxBudget: Number(buyerMaxBudget),
+      sellerMinPrice: Number(sellerMinPrice),
+      sellerAsking: Number(sellerAsking),
+      buyerPersonality: String(buyerPersonality || "balanced").toLowerCase(),
+      sellerPersonality: String(sellerPersonality || "balanced").toLowerCase(),
+      turns: nextTurns,
+      resolved: !nextReport?.detected,
+    };
+    saveDeadlockDraft(updatedDraft);
+
+    if (sourceType === "practice") {
+      const pDraft = loadPracticeDraft();
+      if (pDraft) {
+        const humanIsBuyer = pDraft.humanRole === "buyer";
+        const suggestedForHuman = humanIsBuyer
+          ? (res.suggested_buyer_offer ?? res.compromise_offer)
+          : (res.suggested_seller_offer ?? res.compromise_offer);
+        const suggestedForAi = humanIsBuyer
+          ? (res.suggested_seller_offer ?? res.compromise_offer)
+          : (res.suggested_buyer_offer ?? res.compromise_offer);
+
+        const nextRoundNum = Math.max(
+          Number(pDraft.round) || 1,
+          ...nextTurns.map((t) => Number(t.round) || 1)
+        );
+
+        const mediatorNote = {
+          round: nextRoundNum,
+          speaker: "Pactora Mediator",
+          type: "system",
+          isHuman: false,
+          offer: res.compromise_offer ?? suggestedForHuman ?? suggestedForAi ?? null,
+          action: res.close_gap ? "ACCEPT" : "COUNTER",
+          text:
+            `Deadlock compromise applied (${res.reason})` +
+            (suggestedForHuman != null ? ` Suggested offer for you: ${formatMoney(suggestedForHuman)}.` : ""),
+          reasoning: "Synced back from Deadlock Lab Apply & Recheck.",
+        };
+
+        const aiUpdatedTurn =
+          suggestedForAi != null
+            ? {
+                round: nextRoundNum,
+                speaker: `${pDraft.humanRole === "buyer" ? "Seller" : "Buyer"} · Deadlock Bridge`,
+                type: pDraft.humanRole === "buyer" ? "seller" : "buyer",
+                isHuman: false,
+                offer: Number(suggestedForAi),
+                action: res.close_gap ? "ACCEPT" : "COUNTER",
+                text: `Following deadlock mediation, my adjusted offer is ${formatMoney(suggestedForAi)}.`,
+                reasoning: "Applied escalated deadlock concession from Deadlock Lab.",
+              }
+            : null;
+
+        const nextHistory = [
+          ...(Array.isArray(pDraft.history) ? pDraft.history : []),
+          mediatorNote,
+          ...(aiUpdatedTurn ? [aiUpdatedTurn] : []),
+        ];
+
+        savePracticeDraft({
+          ...pDraft,
+          step: "practice",
+          offer: suggestedForHuman != null ? Number(suggestedForHuman) : pDraft.offer,
+          round: Math.min(Number(pDraft.maxRounds) || 8, nextRoundNum),
+          history: nextHistory,
+          deadlockInfo: nextReport || { ...pDraft.deadlockInfo, detected: false },
+          appliedResolution: res,
+        });
+        setSyncNotice("Compromise applied, re-checked, and synced back to Practice Mode.");
+        return;
+      }
+    }
+
+    if (sourceType === "results" || sourceResultId) {
+      applyDeadlockResolutionToStoredResult({
+        resultId: sourceResultId,
+        turns: nextTurns,
+        resolution: res,
+        resolved: !nextReport?.detected || Boolean(res.close_gap),
+      });
+      setSyncNotice("Compromise applied, re-checked, and synced back to Outcome Report.");
+      return;
+    }
+
+    setSyncNotice("Compromise applied and re-checked. Draft updated.");
+  };
+
+  const applySuggestedResolution = async () => {
     const res = report?.resolution;
     if (!res?.resolvable) return;
     const nextRound = Math.max(1, ...turns.map((t) => Number(t.round) || 1)) + 1;
@@ -289,7 +409,8 @@ export default function DeadlockLab() {
     if (appended.length === 0) return;
     const nextTurns = [...turns, ...appended];
     setTurns(nextTurns);
-    runAnalysis(nextTurns);
+    const nextReport = await runAnalysis(nextTurns);
+    syncResolutionBack(nextTurns, res, nextReport);
   };
 
   const addTurn = () => {
@@ -349,12 +470,36 @@ export default function DeadlockLab() {
         </div>
 
         <div className="ws-header-actions">
+          {returnTo && (
+            <button type="button" className="ws-btn subtle" onClick={() => navigate(returnTo)}>
+              <ArrowLeft size={14} />{" "}
+              {returnTo === "/practice"
+                ? "Back to Practice"
+                : returnTo === "/results"
+                  ? "Back to Report"
+                  : "Back to Simulation"}
+            </button>
+          )}
           <span className="ws-badge primary">{sourceLabel}</span>
           <button type="button" className="ws-btn subtle" onClick={resetActivePreset}>
             <RotateCcw size={14} /> Reset Story
           </button>
         </div>
       </header>
+
+      {syncNotice && (
+        <div className="ws-banner success" role="status">
+          <div className="ws-banner-body">
+            <CheckCircle2 size={16} />
+            <span>{syncNotice}</span>
+          </div>
+          {returnTo && (
+            <button type="button" className="ws-btn success" onClick={() => navigate(returnTo)}>
+              <ArrowLeft size={14} /> Return Now
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 1. Visual Story Cards */}
       <section className="ws-card" aria-label="Deadlock scenarios">
@@ -443,7 +588,7 @@ export default function DeadlockLab() {
 
                 {report.resolution.resolvable && (
                   <button type="button" className="ws-btn success" onClick={applySuggestedResolution}>
-                    <Zap size={15} /> Break Deadlock
+                    <Zap size={15} /> Apply &amp; Recheck
                   </button>
                 )}
               </div>

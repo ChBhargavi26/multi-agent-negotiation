@@ -33,10 +33,12 @@ import {
   formatBackendError,
   formatMoney,
   loadActiveSimulation,
+  loadPracticeDraft,
   loadSavedAgents,
   loadScenarioOptions,
   saveDeadlockDraft,
   saveLatestResult,
+  savePracticeDraft,
 } from "../utils/negotiationHelpers";
 import "./Workspaces.css";
 
@@ -56,21 +58,28 @@ export default function PracticeStudio() {
   const [savedAgents] = useState(loadSavedAgents);
   const [{ options: scenarioOptions, initialScenario }] = useState(loadScenarioOptions);
   const [activeSim] = useState(loadActiveSimulation);
+  const [restoredDraft] = useState(() => {
+    const sim = loadActiveSimulation();
+    if (sim?.autoStart && sim?.mode === "human") return null;
+    return loadPracticeDraft();
+  });
 
-  const [step, setStep] = useState("setup"); // "setup" | "practice"
-  const [scenario, setScenario] = useState(activeSim?.scenario || initialScenario);
-  const [humanRole, setHumanRole] = useState("buyer");
-  const [aiAgentId, setAiAgentId] = useState(String(savedAgents[1]?.id || savedAgents[0].id));
+  const [step, setStep] = useState(() => restoredDraft?.step || "setup"); // "setup" | "practice"
+  const [scenario, setScenario] = useState(() => restoredDraft?.scenario || activeSim?.scenario || initialScenario);
+  const [humanRole, setHumanRole] = useState(() => restoredDraft?.humanRole || "buyer");
+  const [aiAgentId, setAiAgentId] = useState(() => restoredDraft?.aiAgentId || String(savedAgents[1]?.id || savedAgents[0].id));
   const [aiPersonality, setAiPersonality] = useState(
-    savedAgents[1]?.personality || savedAgents[0].personality || "Balanced"
+    () => restoredDraft?.aiPersonality || savedAgents[1]?.personality || savedAgents[0].personality || "Balanced"
   );
   const [aiStyle, setAiStyle] = useState(
-    savedAgents[1]?.communication || savedAgents[0].communication || "Professional"
+    () => restoredDraft?.aiStyle || savedAgents[1]?.communication || savedAgents[0].communication || "Professional"
   );
-  const [aiGoal, setAiGoal] = useState(String(savedAgents[1]?.maximum || 85000));
-  const [aiLimit, setAiLimit] = useState(String(savedAgents[1]?.minimum || 55000));
-  const [maxRounds, setMaxRounds] = useState(Number(activeSim?.rounds) || 6);
-  const [useFallback, setUseFallback] = useState(false);
+  const [aiGoal, setAiGoal] = useState(() => restoredDraft?.aiGoal || String(savedAgents[1]?.maximum || 85000));
+  const [aiLimit, setAiLimit] = useState(() => restoredDraft?.aiLimit || String(savedAgents[1]?.minimum || 55000));
+  const [humanTarget, setHumanTarget] = useState(() => restoredDraft?.humanTarget || "50000");
+  const [humanLimit, setHumanLimit] = useState(() => restoredDraft?.humanLimit || "75000");
+  const [maxRounds, setMaxRounds] = useState(() => Number(restoredDraft?.maxRounds ?? activeSim?.rounds) || 6);
+  const [useFallback, setUseFallback] = useState(() => Boolean(restoredDraft?.useFallback));
 
   const aiAgent = useMemo(
     () => savedAgents.find((a) => String(a.id) === aiAgentId) || savedAgents[0],
@@ -79,18 +88,23 @@ export default function PracticeStudio() {
 
   const aiRole = humanRole === "buyer" ? "seller" : "buyer";
 
-  const [round, setRound] = useState(1);
-  const [offer, setOffer] = useState(62000);
+  const [round, setRound] = useState(() => Number(restoredDraft?.round) || 1);
+  const [offer, setOffer] = useState(() => restoredDraft?.offer ?? 62000);
   const [detectedOffer, setDetectedOffer] = useState(null);
   const [message, setMessage] = useState("");
-  const [history, setHistory] = useState(() => [
-    makeWelcomeTurn("buyer", savedAgents[1]?.name || savedAgents[0].name, initialScenario),
-  ]);
-  const [status, setStatus] = useState("In progress");
+  const [history, setHistory] = useState(() =>
+    restoredDraft?.history?.length
+      ? restoredDraft.history
+      : [makeWelcomeTurn("buyer", savedAgents[1]?.name || savedAgents[0].name, initialScenario)]
+  );
+  const [status, setStatus] = useState(() => restoredDraft?.status || "In progress");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const [fallbackNote, setFallbackNote] = useState("");
-  const [deadlockInfo, setDeadlockInfo] = useState(null);
+  const [deadlockInfo, setDeadlockInfo] = useState(() => restoredDraft?.deadlockInfo || null);
+  const [appliedResolutionBanner, setAppliedResolutionBanner] = useState(
+    () => restoredDraft?.appliedResolution?.reason || ""
+  );
   const [expanded, setExpanded] = useState({ 0: true });
   const autoStartedRef = useRef(false);
 
@@ -127,28 +141,116 @@ export default function PracticeStudio() {
     setHumanRole(nextHumanRole);
     const nextAiRole = nextHumanRole === "buyer" ? "seller" : "buyer";
     if (nextAiRole === "seller") {
-      setAiGoal(String(aiAgent.maximum || 85000));
-      setAiLimit(String(aiAgent.minimum || 55000));
-      setOffer(Math.round((Number(aiAgent.minimum || 55000) + Number(aiAgent.maximum || 85000)) * 0.45));
+      const sMin = Number(aiAgent.minimum || 55000);
+      const sMax = Number(aiAgent.maximum || 85000);
+      setAiGoal(String(sMax));
+      setAiLimit(String(sMin));
+      setHumanTarget(String(Math.round(sMin * 0.9)));
+      setHumanLimit(String(Math.round(sMax * 0.9)));
+      setOffer(Math.round((sMin + sMax) * 0.45));
     } else {
-      setAiGoal(String(aiAgent.minimum || 50000));
-      setAiLimit(String(aiAgent.maximum || 80000));
-      setOffer(Math.round((Number(aiAgent.minimum || 50000) + Number(aiAgent.maximum || 80000)) * 0.65));
+      const bMin = Number(aiAgent.minimum || 50000);
+      const bMax = Number(aiAgent.maximum || 80000);
+      setAiGoal(String(bMin));
+      setAiLimit(String(bMax));
+      setHumanTarget(String(Math.round(bMax * 1.1)));
+      setHumanLimit(String(Math.round(bMin * 1.05)));
+      setOffer(Math.round((bMin + bMax) * 0.65));
     }
   };
 
   const beginPractice = useCallback(() => {
+    const initialHistory = [makeWelcomeTurn(humanRole, aiAgent.name, scenario)];
     setRound(1);
     setMessage("");
     setDetectedOffer(null);
     setStatus("In progress");
     setDeadlockInfo(null);
+    setAppliedResolutionBanner("");
     setError("");
     setFallbackNote("");
     setExpanded({ 0: true });
-    setHistory([makeWelcomeTurn(humanRole, aiAgent.name, scenario)]);
+    setHistory(initialHistory);
     setStep("practice");
-  }, [humanRole, aiAgent.name, scenario]);
+    savePracticeDraft({
+      step: "practice",
+      scenario,
+      humanRole,
+      humanTarget,
+      humanLimit,
+      aiAgentId,
+      aiPersonality,
+      aiStyle,
+      aiGoal,
+      aiLimit,
+      maxRounds,
+      useFallback,
+      round: 1,
+      offer,
+      history: initialHistory,
+      status: "In progress",
+      deadlockInfo: null,
+      appliedResolution: null,
+    });
+  }, [
+    humanRole,
+    aiAgent.name,
+    scenario,
+    humanTarget,
+    humanLimit,
+    aiAgentId,
+    aiPersonality,
+    aiStyle,
+    aiGoal,
+    aiLimit,
+    maxRounds,
+    useFallback,
+    offer,
+  ]);
+
+  // Persist active practice session across route navigation (e.g. Deadlock Lab -> Back)
+  useEffect(() => {
+    if (step !== "practice") return;
+    savePracticeDraft({
+      step,
+      scenario,
+      humanRole,
+      humanTarget,
+      humanLimit,
+      aiAgentId,
+      aiPersonality,
+      aiStyle,
+      aiGoal,
+      aiLimit,
+      maxRounds,
+      useFallback,
+      round,
+      offer,
+      history,
+      status,
+      deadlockInfo,
+      appliedResolution: appliedResolutionBanner ? { reason: appliedResolutionBanner } : null,
+    });
+  }, [
+    step,
+    scenario,
+    humanRole,
+    humanTarget,
+    humanLimit,
+    aiAgentId,
+    aiPersonality,
+    aiStyle,
+    aiGoal,
+    aiLimit,
+    maxRounds,
+    useFallback,
+    round,
+    offer,
+    history,
+    status,
+    deadlockInfo,
+    appliedResolutionBanner,
+  ]);
 
   // Auto-open live practice when launched from SimulationMode
   useEffect(() => {
@@ -197,11 +299,11 @@ export default function PracticeStudio() {
       const buyerBounds =
         aiRole === "buyer"
           ? { minimum: aiGoal, maximum: aiLimit, personality: aiPersonality }
-          : { minimum: null, maximum: null, personality: "balanced" };
+          : { minimum: humanTarget || null, maximum: humanLimit || null, personality: "balanced" };
       const sellerBounds =
         aiRole === "seller"
           ? { minimum: aiLimit, maximum: aiGoal, personality: aiPersonality }
-          : { minimum: null, maximum: null, personality: "balanced" };
+          : { minimum: humanLimit || null, maximum: humanTarget || null, personality: "balanced" };
 
       const report = await checkDeadlock(
         buildDeadlockCheckPayload({
@@ -211,8 +313,10 @@ export default function PracticeStudio() {
         })
       );
       setDeadlockInfo(report);
+      return report;
     } catch {
       // Non-fatal diagnostic check
+      return null;
     }
   };
 
@@ -289,11 +393,11 @@ export default function PracticeStudio() {
         buyerProfile:
           aiRole === "buyer"
             ? { name: aiAgent.name, personality: aiPersonality, target: Number(aiGoal), max: Number(aiLimit) }
-            : { name: "You (Buyer)", personality: "Human", target: null, max: null },
+            : { name: "You (Buyer)", personality: "Human", target: Number(humanTarget) || null, max: Number(humanLimit) || null },
         sellerProfile:
           aiRole === "seller"
             ? { name: aiAgent.name, personality: aiPersonality, min: Number(aiLimit), asking: Number(aiGoal) }
-            : { name: "You (Seller)", personality: "Human", min: null, asking: null },
+            : { name: "You (Seller)", personality: "Human", min: Number(humanLimit) || null, asking: Number(humanTarget) || null },
       };
 
       const savePracticeOutcome = ({ outcome, finalOfferValue, turnsList, deadlockFound = false, deadlockFixed = false }) => {
@@ -342,7 +446,13 @@ export default function PracticeStudio() {
         setHistory(finalHistory);
         setOffer(Number(agreedVal));
         setStatus("Agreement reached");
-        savePracticeOutcome({ outcome: "Agreement reached", finalOfferValue: Number(agreedVal), turnsList: finalHistory });
+        savePracticeOutcome({
+          outcome: "Agreement reached",
+          finalOfferValue: Number(agreedVal),
+          turnsList: finalHistory,
+          deadlockFound: Boolean(deadlockInfo?.detected || appliedResolutionBanner),
+          deadlockFixed: Boolean(deadlockInfo?.detected || appliedResolutionBanner),
+        });
       } else if (reply.status === "REJECTED" || action === "REJECT") {
         const finalHistory = [
           ...updated,
@@ -358,7 +468,13 @@ export default function PracticeStudio() {
         ];
         setHistory(finalHistory);
         setStatus("Negotiation failed");
-        savePracticeOutcome({ outcome: "Negotiation failed", finalOfferValue: null, turnsList: finalHistory });
+        savePracticeOutcome({
+          outcome: "Negotiation failed",
+          finalOfferValue: null,
+          turnsList: finalHistory,
+          deadlockFound: Boolean(deadlockInfo?.detected),
+          deadlockFixed: false,
+        });
       } else if (round >= maxRounds) {
         const finalHistory = [
           ...updated,
@@ -374,8 +490,14 @@ export default function PracticeStudio() {
         ];
         setHistory(finalHistory);
         setStatus("Max rounds reached");
-        await runDeadlockProbe(updated);
-        savePracticeOutcome({ outcome: "Max rounds reached", finalOfferValue: aiOffer ?? currentOffer, turnsList: finalHistory });
+        const probeReport = await runDeadlockProbe(updated);
+        savePracticeOutcome({
+          outcome: "Max rounds reached",
+          finalOfferValue: aiOffer ?? currentOffer,
+          turnsList: finalHistory,
+          deadlockFound: Boolean(probeReport?.detected || deadlockInfo?.detected),
+          deadlockFixed: false,
+        });
       } else {
         setHistory(updated);
         setRound((r) => Math.min(maxRounds, r + 1));
@@ -463,8 +585,15 @@ export default function PracticeStudio() {
   };
 
   const openInDeadlockLab = () => {
+    const buyerTargetVal = aiRole === "buyer" ? Number(aiGoal) : Number(humanTarget) || 45000;
+    const buyerMaxVal = aiRole === "buyer" ? Number(aiLimit) : Number(humanLimit) || 85000;
+    const sellerMinVal = aiRole === "seller" ? Number(aiLimit) : Number(humanLimit) || 50000;
+    const sellerAskVal = aiRole === "seller" ? Number(aiGoal) : Number(humanTarget) || 90000;
+
     saveDeadlockDraft({
       sourceLabel: `Practice Mode · ${scenario}`,
+      sourceType: "practice",
+      returnTo: "/practice",
       turns: history
         .filter((t) => t.type !== "system")
         .map((t, i) => ({
@@ -474,14 +603,49 @@ export default function PracticeStudio() {
           action: t.action || "COUNTER",
           message: t.text,
         })),
-      buyerTarget: aiRole === "buyer" ? Number(aiGoal) : 45000,
-      buyerMaxBudget: aiRole === "buyer" ? Number(aiLimit) : 85000,
-      sellerMinPrice: aiRole === "seller" ? Number(aiLimit) : 50000,
-      sellerAsking: aiRole === "seller" ? Number(aiGoal) : 90000,
+      buyerTarget: buyerTargetVal,
+      buyerMaxBudget: buyerMaxVal,
+      sellerMinPrice: sellerMinVal,
+      sellerAsking: sellerAskVal,
       buyerPersonality: aiRole === "buyer" ? aiPersonality.toLowerCase() : "balanced",
       sellerPersonality: aiRole === "seller" ? aiPersonality.toLowerCase() : "balanced",
     });
     navigate("/deadlock");
+  };
+
+  const applyChatDeadlockCompromise = async () => {
+    const res = deadlockInfo?.resolution;
+    if (!res?.resolvable) return;
+    const suggestedHuman =
+      humanRole === "buyer"
+        ? (res.suggested_buyer_offer ?? res.compromise_offer)
+        : (res.suggested_seller_offer ?? res.compromise_offer);
+    const suggestedAi =
+      humanRole === "buyer"
+        ? (res.suggested_seller_offer ?? res.compromise_offer)
+        : (res.suggested_buyer_offer ?? res.compromise_offer);
+
+    const mediatorTurn = {
+      round,
+      speaker: "Pactora Mediator",
+      type: "system",
+      isHuman: false,
+      offer: res.compromise_offer ?? suggestedHuman ?? suggestedAi ?? null,
+      action: res.close_gap ? "ACCEPT" : "COUNTER",
+      text:
+        `Mediator compromise applied (${res.reason})` +
+        (suggestedHuman != null ? ` Your offer was set to ${formatMoney(suggestedHuman)}.` : ""),
+      reasoning: "Applied in-chat deadlock resolution without leaving Practice Mode.",
+    };
+
+    const updatedHistory = [...history, mediatorTurn];
+    setHistory(updatedHistory);
+    if (suggestedHuman != null) {
+      setOffer(Number(suggestedHuman));
+      setDetectedOffer(null);
+    }
+    setAppliedResolutionBanner(res.reason || "Compromise applied to chat.");
+    await runDeadlockProbe(updatedHistory);
   };
 
   const suggestedFromDeadlock =
@@ -641,9 +805,35 @@ export default function PracticeStudio() {
                 onChange={(e) => setAiLimit(e.target.value)}
               />
             </div>
-          </div>
 
-          <div className="ws-form-grid">
+            <div className="ws-field">
+              <label className="ws-label" htmlFor="pr-h-target">
+                {humanRole === "buyer" ? "Your Target Price (₹)" : "Your Asking Price (₹)"}
+              </label>
+              <input
+                id="pr-h-target"
+                className="ws-input"
+                type="number"
+                min={1}
+                value={humanTarget}
+                onChange={(e) => setHumanTarget(e.target.value)}
+              />
+            </div>
+
+            <div className="ws-field">
+              <label className="ws-label" htmlFor="pr-h-limit">
+                {humanRole === "buyer" ? "Your Max Budget (₹)" : "Your Min Acceptable (₹)"}
+              </label>
+              <input
+                id="pr-h-limit"
+                className="ws-input"
+                type="number"
+                min={1}
+                value={humanLimit}
+                onChange={(e) => setHumanLimit(e.target.value)}
+              />
+            </div>
+
             <div className="ws-field">
               <label className="ws-label" htmlFor="pr-style">Communication Tone</label>
               <select
@@ -657,7 +847,9 @@ export default function PracticeStudio() {
                 ))}
               </select>
             </div>
+          </div>
 
+          <div className="ws-form-grid">
             <div className="ws-field" style={{ justifyContent: "flex-end" }}>
               <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", minHeight: 42 }}>
                 <input
@@ -721,6 +913,22 @@ export default function PracticeStudio() {
             </div>
           )}
 
+          {appliedResolutionBanner && (
+            <div className="ws-banner success" role="status">
+              <div className="ws-banner-body">
+                <CheckCircle2 size={16} />
+                <span>Deadlock resolution active: {appliedResolutionBanner}</span>
+              </div>
+              <button
+                type="button"
+                className="ws-btn subtle"
+                onClick={() => setAppliedResolutionBanner("")}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {deadlockInfo?.detected && inProgress && (
             <div className="ws-banner warn" role="status">
               <div className="ws-banner-body">
@@ -730,6 +938,15 @@ export default function PracticeStudio() {
                 </div>
               </div>
               <div className="ws-head-actions">
+                {deadlockInfo?.resolution?.resolvable && (
+                  <button
+                    type="button"
+                    className="ws-btn success"
+                    onClick={applyChatDeadlockCompromise}
+                  >
+                    Apply Compromise
+                  </button>
+                )}
                 {suggestedFromDeadlock != null && (
                   <button
                     type="button"

@@ -29,6 +29,20 @@ STYLES = {
     "balanced": "Be fair and concede at a moderate pace.",
 }
 
+_FALLBACK_STEP_RATES = {
+    "aggressive": 0.30,
+    "risk-averse": 0.38,
+    "balanced": 0.48,
+    "collaborative": 0.60,
+}
+
+
+def _last_ai_offer(history: List["Turn"]) -> Optional[float]:
+    for turn in reversed(history):
+        if str(turn.speaker).strip().lower() == "ai" and turn.offer is not None:
+            return float(turn.offer)
+    return None
+
 
 class Turn(BaseModel):
     speaker: str
@@ -85,6 +99,8 @@ def _fallback_reply(req: PracticeRequest) -> dict:
     human_offer = req.human_offer
     target = ai.goal_price
     limit = ai.limit_price
+    prev_ai = _last_ai_offer(req.history)
+    rate = _FALLBACK_STEP_RATES.get(ai.personality.strip().lower(), 0.48)
 
     if ai.role == "buyer":
         if human_offer is None:
@@ -99,6 +115,15 @@ def _fallback_reply(req: PracticeRequest) -> dict:
             if req.round_no >= req.max_rounds:
                 offer = human_offer
                 decision = "accept"
+            elif prev_ai is not None and prev_ai < human_offer:
+                gap = human_offer - prev_ai
+                step = max(1, round(gap * rate))
+                offer = min(limit, round(prev_ai + step))
+                if offer >= human_offer or (gap / max(human_offer, 1.0)) <= 0.02:
+                    offer = human_offer
+                    decision = "accept"
+                else:
+                    decision = "counter"
             else:
                 offer = min(limit, round((target + human_offer) / 2))
                 decision = "counter"
@@ -120,6 +145,15 @@ def _fallback_reply(req: PracticeRequest) -> dict:
             if req.round_no >= req.max_rounds:
                 offer = human_offer
                 decision = "accept"
+            elif prev_ai is not None and prev_ai > human_offer:
+                gap = prev_ai - human_offer
+                step = max(1, round(gap * rate))
+                offer = max(limit, round(prev_ai - step))
+                if offer <= human_offer or (gap / max(prev_ai, 1.0)) <= 0.02:
+                    offer = human_offer
+                    decision = "accept"
+                else:
+                    decision = "counter"
             else:
                 offer = max(limit, round((target + human_offer) / 2))
                 decision = "counter"
@@ -396,6 +430,18 @@ def practice_turn(req: PracticeRequest):
                 notes.append(
                     "Counteroffer adjusted to respect the AI's hard limit."
                 )
+
+            # Prevent backward regression from previous AI offer in multi-turn chat.
+            prev_ai = _last_ai_offer(req.history)
+            if prev_ai is not None and not fallback_used:
+                if buyer and offer < prev_ai and within(prev_ai):
+                    offer = prev_ai
+                    message = f"I can hold at ₹{offer:,.0f}."
+                    notes.append("Prevented buyer counteroffer from moving below prior offer.")
+                elif not buyer and offer > prev_ai and within(prev_ai):
+                    offer = prev_ai
+                    message = f"I can hold at ₹{offer:,.0f}."
+                    notes.append("Prevented seller counteroffer from moving above prior ask.")
 
             # Accept a human offer that is already better
             # for the AI than its proposed counter.
