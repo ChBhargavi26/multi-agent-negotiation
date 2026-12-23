@@ -173,6 +173,9 @@ export default function ResultsDashboard() {
   const openInDeadlockLab = () => {
     saveDeadlockDraft({
       sourceLabel: `Outcome · ${scenario}`,
+      sourceType: "results",
+      sourceResultId: activeResult.id || null,
+      returnTo: "/results",
       turns: (activeResult.conversation || [])
         .filter((t) => t.type !== "system")
         .map((t, i) => ({

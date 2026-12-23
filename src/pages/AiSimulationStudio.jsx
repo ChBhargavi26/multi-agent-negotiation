@@ -321,6 +321,8 @@ export default function AiSimulationStudio() {
   const inspectInDeadlockLab = () => {
     saveDeadlockDraft({
       sourceLabel: `AI vs AI · ${scenario}`,
+      sourceType: "ai-simulation",
+      returnTo: "/ai-simulation",
       turns: (runData?.turns || []).map((t) => ({
         round: t.round,
         speaker: t.type,

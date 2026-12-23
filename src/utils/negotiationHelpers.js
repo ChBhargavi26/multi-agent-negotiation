@@ -203,6 +203,112 @@ export function loadDeadlockDraft() {
   }
 }
 
+export function savePracticeDraft(payload) {
+  try {
+    sessionStorage.setItem("practice-session-draft", JSON.stringify(payload));
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+export function loadPracticeDraft() {
+  try {
+    return JSON.parse(sessionStorage.getItem("practice-session-draft") || "null");
+  } catch {
+    return null;
+  }
+}
+
+export function clearPracticeDraft() {
+  try {
+    sessionStorage.removeItem("practice-session-draft");
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+export function applyDeadlockResolutionToStoredResult({
+  resultId,
+  turns = [],
+  resolution = null,
+  resolved = true,
+}) {
+  const mapTurn = (t, idx) => ({
+    round: t.round ?? Math.floor(idx / 2) + 1,
+    speaker: t.speaker === "seller" ? "Seller Agent" : "Buyer Agent",
+    type: t.speaker === "seller" ? "seller" : "buyer",
+    action: t.action || "COUNTER",
+    offer: t.offer == null ? null : Number(t.offer),
+    text: t.message || t.text || `Proposed ${formatMoney(t.offer)} via Deadlock Lab.`,
+    reasoning: t.reasoning || "Applied via Deadlock Lab compromise resolution.",
+  });
+
+  const patchItem = (item) => {
+    if (!item || (resultId && item.id !== resultId)) return item;
+    const baseConv = Array.isArray(item.conversation) ? item.conversation : [];
+    const existingCount = baseConv.filter((c) => c.type !== "system").length;
+    const appendedRaw = turns.slice(existingCount);
+    const nextConv = [...baseConv, ...appendedRaw.map(mapTurn)];
+
+    const nextFinalOffer =
+      resolution?.close_gap && (resolution?.compromise_offer != null || resolution?.suggested_seller_offer != null)
+        ? Number(resolution.compromise_offer ?? resolution.suggested_seller_offer ?? item.finalOffer)
+        : item.finalOffer;
+
+    const nextOutcome =
+      resolved && resolution?.close_gap && nextFinalOffer != null
+        ? "Agreement reached"
+        : item.outcome;
+
+    const nextRounds = Math.max(
+      Number(item.rounds) || 1,
+      ...turns.map((t) => Number(t.round) || 1)
+    );
+
+    const nextAnalytics = computeSatisfactionScores({
+      outcome: nextOutcome,
+      finalOffer: nextFinalOffer,
+      rounds: nextRounds,
+      maxRounds: item.maxRounds ?? nextRounds,
+      buyerProfile: item.buyerProfile,
+      sellerProfile: item.sellerProfile,
+      conversation: nextConv,
+      deadlockDetected: true,
+      deadlockResolved: Boolean(resolved),
+    });
+
+    return {
+      ...item,
+      outcome: nextOutcome,
+      finalOffer: nextFinalOffer,
+      rounds: nextRounds,
+      score: nextAnalytics.overallScore,
+      deadlockDetected: true,
+      deadlockResolved: Boolean(resolved),
+      conversation: nextConv,
+    };
+  };
+
+  try {
+    const latest = loadLatestResult();
+    if (latest && (!resultId || latest.id === resultId)) {
+      sessionStorage.setItem("negotiation-result", JSON.stringify(patchItem(latest)));
+    }
+  } catch {
+    // Ignore storage issues
+  }
+
+  try {
+    const existing = JSON.parse(localStorage.getItem("negotiation-history") || "[]");
+    if (Array.isArray(existing)) {
+      const updatedList = existing.map((item) => patchItem(item));
+      localStorage.setItem("negotiation-history", JSON.stringify(updatedList));
+    }
+  } catch {
+    // Ignore localStorage issues
+  }
+}
+
 export function mapBackendStatus(backendStatus) {
   switch (backendStatus) {
     case "AGREEMENT_REACHED":
