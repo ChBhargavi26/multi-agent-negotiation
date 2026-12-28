@@ -33,6 +33,7 @@ class LLMError(Exception):
 
 
 _client = None
+_model_cooldowns: dict[str, float] = {}
 
 # Gemini sometimes uses a different word for the same decision. Map them to the agreed ones.
 DECISION_ALIASES = {
@@ -51,7 +52,10 @@ def _get_client():
         from google.genai import types
         _client = genai.Client(
             api_key=config.require_api_key(),
-            http_options=types.HttpOptions(timeout=config.REQUEST_TIMEOUT_SECONDS * 1000),
+            http_options=types.HttpOptions(
+                timeout=config.REQUEST_TIMEOUT_SECONDS * 1000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
     return _client
 
@@ -71,7 +75,11 @@ def call_gemini(prompt: str, system_instruction: str | None = None, json_mode: b
         response_mime_type="application/json" if json_mode else None,
     )
     last_error = None
-    for model in dict.fromkeys([config.GEMINI_MODEL, config.GEMINI_FALLBACK_MODEL]):  # primary, then fallback
+    now = time.monotonic()
+    models = list(dict.fromkeys([config.GEMINI_MODEL, config.GEMINI_FALLBACK_MODEL]))  # primary, then fallback
+    for model in models:
+        if _model_cooldowns.get(model, 0.0) > now:
+            continue
         delay = config.RETRY_DELAY_SECONDS
         for attempt in range(1, config.MAX_RETRIES + 1):
             try:
@@ -86,6 +94,13 @@ def call_gemini(prompt: str, system_instruction: str | None = None, json_mode: b
                 err_text = str(exc)
                 if "API key" in err_text or "GEMINI_API_KEY" in err_text or "PERMISSION_DENIED" in err_text:
                     raise LLMError(f"Gemini rejected the API key: {exc}") from exc
+                if "429" in err_text or "RESOURCE_EXHAUSTED" in err_text:
+                    cooldown = 900.0 if ("PerDay" in err_text or "free_tier" in err_text) else 60.0
+                    _model_cooldowns[model] = time.monotonic() + cooldown
+                    break  # fail over immediately instead of sleeping through retries on an exhausted quota
+                if "404" in err_text or "NOT_FOUND" in err_text:
+                    _model_cooldowns[model] = time.monotonic() + 900.0
+                    break
             if attempt < config.MAX_RETRIES:
                 time.sleep(delay)
                 delay *= 2

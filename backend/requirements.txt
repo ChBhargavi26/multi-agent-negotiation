@@ -3,4 +3,6 @@ uvicorn[standard]
 python-dotenv
 google-genai
 pymongo
+dnspython
+certifi
 pytest

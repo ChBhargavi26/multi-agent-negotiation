@@ -80,6 +80,40 @@ def test_missing_api_key_fails_fast_without_retry_delay():
         mock_sleep.assert_not_called()
 
 
+def test_quota_429_switches_to_fallback_without_sleep():
+    calls = []
+
+    class FakeResp:
+        text = '{"decision":"counter","offer":{"price":50000},"message":"Hi","reasoning":"ok"}'
+        usage_metadata = None
+
+    class FakeModels:
+        def generate_content(self, *, model, contents, config):
+            calls.append(model)
+            if model == "primary-model":
+                raise RuntimeError("429 RESOURCE_EXHAUSTED PerDay free_tier limit exceeded")
+            return FakeResp()
+
+    class FakeClient:
+        models = FakeModels()
+
+    llm_service._model_cooldowns.clear()
+    with (
+        patch.object(config, "GEMINI_API_KEY", "fake-key"),
+        patch.object(config, "GEMINI_MODEL", "primary-model"),
+        patch.object(config, "GEMINI_FALLBACK_MODEL", "fallback-model"),
+        patch.object(llm_service, "_get_client", return_value=FakeClient()),
+        patch.object(llm_service.time, "sleep") as mock_sleep,
+    ):
+        out1 = llm_service.call_gemini("hello")
+        out2 = llm_service.call_gemini("hello again")
+
+    assert "50000" in out1 and "50000" in out2
+    assert calls == ["primary-model", "fallback-model", "fallback-model"]
+    mock_sleep.assert_not_called()
+    llm_service._model_cooldowns.clear()
+
+
 def test_api_negotiate_run_deadlock_response():
     # Non-overlapping hard limits where LLM repeats at limits -> DEADLOCK_DETECTED.
     def fake_llm(prompt, system_instruction=None):

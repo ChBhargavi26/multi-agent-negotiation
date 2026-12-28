@@ -14,6 +14,11 @@ from typing import Any, Dict, List, Optional
 import config
 
 try:
+    import certifi
+except ImportError:  # pragma: no cover
+    certifi = None
+
+try:
     from pymongo import DESCENDING, MongoClient
     from pymongo.errors import PyMongoError
 except ImportError:  # pragma: no cover
@@ -139,7 +144,12 @@ class DatabaseManager:
             self._mongo_db = None
             return
         try:
-            client = MongoClient(self.uri, serverSelectionTimeoutMS=2500)
+            client_kwargs: Dict[str, Any] = {"serverSelectionTimeoutMS": 5000}
+            if certifi is not None and (
+                self.uri.startswith("mongodb+srv://") or "tls=true" in self.uri.lower()
+            ):
+                client_kwargs["tlsCAFile"] = certifi.where()
+            client = MongoClient(self.uri, **client_kwargs)
             client.admin.command("ping")
             db = client[self.db_name]
             db["users"].create_index("email", unique=True)
