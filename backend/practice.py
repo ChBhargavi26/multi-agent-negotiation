@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from llm_service import LLMError, get_agent_reply
+from token_tracker import tracker
 
 router = APIRouter(prefix="/practice", tags=["practice"])
 
@@ -366,19 +367,22 @@ def practice_turn(req: PracticeRequest):
             else None
         )
 
+        run_id = tracker.start_run()
+
         # Generate AI response.
         if fallback_used:
             reply = _fallback_reply(req)
 
         else:
             try:
-                reply = get_agent_reply(
-                    _build_prompt(req),
-                    system_instruction=(
-                        "You are a negotiation agent. "
-                        "Reply with valid JSON only."
-                    ),
-                )
+                with tracker.turn(req.round_no, ai.role):
+                    reply = get_agent_reply(
+                        _build_prompt(req),
+                        system_instruction=(
+                            "You are a negotiation agent. "
+                            "Reply with valid JSON only."
+                        ),
+                    )
 
             except LLMError as exc:
                 fallback_used = True
@@ -490,6 +494,7 @@ def practice_turn(req: PracticeRequest):
             "round": req.round_no,
             "fallback": fallback_used,
             "fallback_reason": fallback_reason,
+            "usage": tracker.summary(run_id),
         }
 
     except HTTPException:

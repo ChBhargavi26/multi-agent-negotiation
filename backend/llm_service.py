@@ -77,8 +77,9 @@ def call_gemini(prompt: str, system_instruction: str | None = None, json_mode: b
     last_error = None
     now = time.monotonic()
     models = list(dict.fromkeys([config.GEMINI_MODEL, config.GEMINI_FALLBACK_MODEL]))  # primary, then fallback
-    for model in models:
-        if _model_cooldowns.get(model, 0.0) > now:
+    for idx, model in enumerate(models):
+        is_last = idx == len(models) - 1
+        if not is_last and _model_cooldowns.get(model, 0.0) > now:
             continue
         delay = config.RETRY_DELAY_SECONDS
         for attempt in range(1, config.MAX_RETRIES + 1):
@@ -95,9 +96,10 @@ def call_gemini(prompt: str, system_instruction: str | None = None, json_mode: b
                 if "API key" in err_text or "GEMINI_API_KEY" in err_text or "PERMISSION_DENIED" in err_text:
                     raise LLMError(f"Gemini rejected the API key: {exc}") from exc
                 if "429" in err_text or "RESOURCE_EXHAUSTED" in err_text:
-                    cooldown = 900.0 if ("PerDay" in err_text or "free_tier" in err_text) else 60.0
-                    _model_cooldowns[model] = time.monotonic() + cooldown
-                    break  # fail over immediately instead of sleeping through retries on an exhausted quota
+                    if "PerDay" in err_text or not is_last:
+                        cooldown = 900.0 if "PerDay" in err_text else 30.0
+                        _model_cooldowns[model] = time.monotonic() + cooldown
+                        break  # fail over immediately instead of sleeping through retries
                 if "404" in err_text or "NOT_FOUND" in err_text:
                     _model_cooldowns[model] = time.monotonic() + 900.0
                     break

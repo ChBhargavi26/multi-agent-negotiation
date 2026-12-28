@@ -9,8 +9,8 @@ Pactora is an AI-powered negotiation simulator and training workspace. Autonomou
 - **Three Built-In Scenarios:** *Vendor Pricing Negotiation*, *Job Offer Negotiation*, and *Project Budget Allocation*, plus custom scenario creation in **Scenario Studio**.
 - **Configurable Agents:** Configure Buyer and Seller targets, hard limits, communication styles, and personalities (*Aggressive*, *Collaborative*, *Risk-Averse*, *Balanced*) in **Agent Configuration**.
 - **AI vs AI Studio (`/ai-simulation`):** Step-by-step setup with ZOPA feasibility preview, live Price Tug-of-War meter, round-by-round replay, offer convergence chart, and Gemini token usage tracking.
-- **Practice Mode (`/practice`):** Play as **Buyer** or **Seller** against a Gemini-powered AI (or offline rule-based practice bot) with automatic offer extraction as you type in chat and live deadlock warnings.
-- **Deadlock Lab (`/deadlock`):** Visual story cards (*Stubborn Standoff*, *Ping-Pong Loop*, *Tiny Concessions*, *Impossible Budget*, *Healthy Deal*), ZOPA analysis, and 1-click **Break Deadlock** compromise proposals.
+- **Practice Mode (`/practice`):** Play as **Buyer** or **Seller** against a Gemini-powered AI (or offline rule-based practice bot) with automatic offer extraction as you type in chat, Gemini token usage tracking, live deadlock warnings, and in-chat **Apply Compromise** resolution.
+- **Deadlock Lab (`/deadlock`):** Visual story cards (*Stubborn Standoff*, *Ping-Pong Loop*, *Tiny Concessions*, *Impossible Budget*, *Healthy Deal*), ZOPA analysis, and 1-click **Apply & Recheck** compromise proposals that persist back into active Practice sessions and Outcome Reports.
 - **Outcome Report (`/results`):** Final agreement terms, per-agent objective satisfaction scores, concession timeline, and downloadable `.md` summary reports, `.txt` transcripts, `.json` exports, and print-ready PDF output.
 
 ## Tech Stack
@@ -93,10 +93,14 @@ JWT_SECRET=change_this_to_a_long_random_secret
 
 Never commit `.env`. It is listed in `.gitignore`.
 
+- **MongoDB Atlas Note:** If using MongoDB Atlas (`mongodb+srv://`), ensure your IP (or `0.0.0.0/0` for dynamic IPs) is allowed under **Network Access → IP Access List**; `certifi` TLS verification is preconfigured in `backend/db.py`.
+
 Start the API:
 
 ```bash
 python -m uvicorn main:app --reload --port 8000
+# Windows PowerShell (no activation needed):
+.\venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000
 ```
 
 Open http://127.0.0.1:8000/docs to view the interactive API documentation.
@@ -117,8 +121,8 @@ Open the URL Vite prints (typically http://localhost:5173). Vite automatically p
 1. **Sign In:** Create an account, sign in, or click **Continue as Guest (Instant Demo)**.
 2. **Scenario Studio & Agent Configuration:** Review or create scenarios and customize Buyer/Seller bounds and personalities.
 3. **AI vs AI Studio (`/ai-simulation`):** Pick a preset or custom Buyer/Seller bounds, check the ZOPA feasibility bar, and click **Start Simulation** to watch autonomous rounds, the Price Tug-of-War, and token usage.
-4. **Practice Mode (`/practice`):** Choose to play as **Buyer** or **Seller**, type offers naturally in chat (prices update the offer field automatically), or toggle the offline rule-based practice bot.
-5. **Deadlock Lab (`/deadlock`):** Select a standoff story card (e.g., *Stubborn Standoff*, *Ping-Pong Loop*) or import your last run, and click **Break Deadlock** to test automated resolution.
+4. **Practice Mode (`/practice`):** Choose to play as **Buyer** or **Seller**, type offers naturally in chat (prices update the offer field automatically), toggle the offline rule-based practice bot if desired, and click **Apply Compromise** or open **Deadlock Lab** if a stall is detected.
+5. **Deadlock Lab (`/deadlock`):** Select a standoff story card (e.g., *Stubborn Standoff*, *Ping-Pong Loop*) or import your active Practice/Outcome run, and click **Apply & Recheck** to test automated resolution and sync back.
 6. **Outcome Report (`/results`):** View final agreement terms, per-agent objective satisfaction scores, the concession timeline, and download `.md`, `.txt`, `.json`, or Print/PDF reports.
 
 ## API Overview

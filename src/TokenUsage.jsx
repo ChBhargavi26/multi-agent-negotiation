@@ -14,11 +14,23 @@ export default function TokenUsage({ usage }) {
     fontSize: 14,
   };
 
-  if (!usage || !usage.total || !usage.total.calls) {
+  if (!usage || !usage.total) {
     return (
       <div style={box}>
         <div style={{ fontWeight: 700, marginBottom: 6 }}>Token usage</div>
         <div style={{ opacity: 0.7 }}>Run a negotiation to see how many tokens it uses.</div>
+      </div>
+    );
+  }
+
+  if (!usage.total.calls) {
+    return (
+      <div style={box}>
+        <div style={{ fontWeight: 700, marginBottom: 6 }}>Token usage</div>
+        <div style={{ fontSize: 24, fontWeight: 800, lineHeight: 1.1, marginBottom: 6 }}>0</div>
+        <div style={{ opacity: 0.75, fontSize: 13 }}>
+          0 Gemini calls · Offline / rule-based fallback was used for these turns.
+        </div>
       </div>
     );
   }

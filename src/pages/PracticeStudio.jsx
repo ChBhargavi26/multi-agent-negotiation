@@ -105,6 +105,7 @@ export default function PracticeStudio() {
   const [appliedResolutionBanner, setAppliedResolutionBanner] = useState(
     () => restoredDraft?.appliedResolution?.reason || ""
   );
+  const [practiceUsage, setPracticeUsage] = useState(() => restoredDraft?.usage || null);
   const [expanded, setExpanded] = useState({ 0: true });
   const autoStartedRef = useRef(false);
 
@@ -167,6 +168,7 @@ export default function PracticeStudio() {
     setStatus("In progress");
     setDeadlockInfo(null);
     setAppliedResolutionBanner("");
+    setPracticeUsage(null);
     setError("");
     setFallbackNote("");
     setExpanded({ 0: true });
@@ -229,6 +231,7 @@ export default function PracticeStudio() {
       history,
       status,
       deadlockInfo,
+      usage: practiceUsage,
       appliedResolution: appliedResolutionBanner ? { reason: appliedResolutionBanner } : null,
     });
   }, [
@@ -249,6 +252,7 @@ export default function PracticeStudio() {
     history,
     status,
     deadlockInfo,
+    practiceUsage,
     appliedResolutionBanner,
   ]);
 
@@ -387,6 +391,24 @@ export default function PracticeStudio() {
         reasoning: reply.reasoning || "Response from /practice/turn.",
       };
 
+      const turnTotal = reply.usage?.total;
+      const mergedUsage = turnTotal
+        ? {
+            run_id: practiceUsage?.run_id || reply.usage.run_id,
+            total: {
+              calls: (practiceUsage?.total?.calls || 0) + (turnTotal.calls || 0),
+              prompt_tokens: (practiceUsage?.total?.prompt_tokens || 0) + (turnTotal.prompt_tokens || 0),
+              output_tokens: (practiceUsage?.total?.output_tokens || 0) + (turnTotal.output_tokens || 0),
+              thinking_tokens: (practiceUsage?.total?.thinking_tokens || 0) + (turnTotal.thinking_tokens || 0),
+              total_tokens: (practiceUsage?.total?.total_tokens || 0) + (turnTotal.total_tokens || 0),
+            },
+            by_turn: [...(practiceUsage?.by_turn || []), ...(reply.usage?.by_turn || [])],
+            by_speaker: practiceUsage?.by_speaker || reply.usage?.by_speaker || {},
+            by_model: practiceUsage?.by_model || reply.usage?.by_model || {},
+          }
+        : practiceUsage;
+      if (mergedUsage) setPracticeUsage(mergedUsage);
+
       const updated = [...withHuman, aiTurn];
 
       const practiceProfiles = {
@@ -424,6 +446,7 @@ export default function PracticeStudio() {
           conversation: turnsList,
           deadlockDetected: deadlockFound,
           deadlockResolved: deadlockFixed,
+          usage: mergedUsage || undefined,
           demo: false,
         });
       };
@@ -533,11 +556,11 @@ export default function PracticeStudio() {
     const buyerProfile =
       aiRole === "buyer"
         ? { name: aiAgent.name, personality: aiPersonality, target: Number(aiGoal), max: Number(aiLimit) }
-        : { name: "You (Buyer)", personality: "Human", target: null, max: null };
+        : { name: "You (Buyer)", personality: "Human", target: Number(humanTarget) || null, max: Number(humanLimit) || null };
     const sellerProfile =
       aiRole === "seller"
         ? { name: aiAgent.name, personality: aiPersonality, min: Number(aiLimit), asking: Number(aiGoal) }
-        : { name: "You (Seller)", personality: "Human", min: null, asking: null };
+        : { name: "You (Seller)", personality: "Human", min: Number(humanLimit) || null, asking: Number(humanTarget) || null };
     const analytics = computeSatisfactionScores({
       outcome: "Agreement reached",
       finalOffer: agreedVal,
@@ -563,6 +586,7 @@ export default function PracticeStudio() {
       conversation: complete,
       deadlockDetected: Boolean(deadlockInfo?.detected),
       deadlockResolved: Boolean(deadlockInfo?.detected),
+      usage: practiceUsage || undefined,
       demo: false,
     });
   };
